@@ -10,8 +10,11 @@ here: https://coolboy354059.github.io/frog-jumper-2d/index-game.html
 ## What it is
 
 The Blood edition now mirrors the real game's front end: it boots to the
-same **home screen** (dark teal, pill buttons, lime primary) with the same
-mode list, and every offline mode is playable:
+same **home screen** — a dark teal panel card with the frog-face logo and
+a big white FROG JUMPER title, floating over a dimmed level scene, with
+the same two-column pill-button grid (lime primary, pale blue modes, dark
+ghost extras) and the little icon bar along the bottom. Every offline
+mode is playable:
 
 - **Adventure** — 3 hand-built levels (pits, staircases, patrolling
   slimes, coins, a finish flag). Winning a level unlocks the next one;
@@ -27,9 +30,11 @@ mode list, and every offline mode is playable:
 - **Infinite Explore** — an endless, procedurally generated course.
   Score is distance + coins; fall (or touch a slime's side) and the run
   is over.
-- **Multiplayer** — shown on the menu greyed out: it needs the real
-  game's live room server, which a standalone wasm experiment can't
-  phone home to.
+- **Multiplayer, Frog Name, Level Creator, Coin Shop, Achievements** —
+  shown on the menu just like the real game, but decorative here:
+  Multiplayer needs the real game's live room server, which a standalone
+  wasm experiment can't phone home to, and the rest are account/server
+  features. A note under the button grid says so.
 
 Everything is drawn by Blood itself into a 640×360 software framebuffer —
 the frog, the menus, even the 5×7 pixel font is rendered rect by rect.
@@ -40,7 +45,7 @@ in, framebuffer out. No WebGL, no canvas drawing calls.
 
 | Where | Keys / input | Action |
 | --- | --- | --- |
-| Menus | ↑ / ↓ + Enter, or mouse click | Choose a mode / level |
+| Menus | ↑ / ↓ / ← / → + Enter, or mouse click | Choose a mode / level |
 | In game | A / D or ← / → | Move |
 | In game | Space, W, or ↑ | Jump |
 | In game | Esc, or the on-screen MENU pill | Back to the home screen |
@@ -61,7 +66,7 @@ Requires the Blood toolchain (v0.0.26):
 
 ```sh
 blood check
-blood test    # 22 tests: physics, menus, modes, win/lose conditions
+blood test    # 24 tests: physics, menus, modes, win/lose conditions
 blood build --target wasm32-unknown-unknown --emit cdylib -o game.wasm
 node smoke.mjs  # boots the wasm in Node and dumps frames
 ```
