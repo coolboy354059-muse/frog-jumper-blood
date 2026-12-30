@@ -14,7 +14,7 @@
     margin: 0 auto 8px; font-size: 17px; }
   #hud .coins { color: #ffd94d; }
   canvas { width: 960px; max-width: 100%; aspect-ratio: 16 / 9; background: #000;
-    border: 3px solid #2e6b3e; border-radius: 6px; }
+    border: 3px solid #2e6b3e; border-radius: 6px; outline: none; }
   #win { display: none; margin: 14px auto 0; max-width: 640px; padding: 12px;
     background: #14331a; border: 2px solid #3fae5a; border-radius: 8px;
     color: #b8ffc9; font-size: 18px; }
@@ -25,22 +25,25 @@
 <body>
 <div class="wrap">
   <h1>🐸 FROG JUMPER — BLOOD EDITION</h1>
-  <div class="sub">An <b>experimental</b> 2D slice of Frog Jumper written entirely in the
-    <b>Blood</b> programming language, compiled to WebAssembly. A tech experiment — not the real game.
+  <div class="sub">An <b>experimental</b> edition of Frog Jumper written entirely in the
+    <b>Blood</b> programming language, compiled to WebAssembly — with the real game's home
+    screen and modes. A tech experiment — not the real game.
     The real Frog Jumper lives <a href="https://coolboy354059.github.io/frog-jumper-2d/index-game.html">here</a>.</div>
   <div id="hud">
-    <span class="coins">🪙 <span id="coins">0 / 8</span></span>
+    <span class="coins"><span id="coins-label">COINS</span> <span id="coins">0</span></span>
     <span>⏱ <span id="time">0:00.0</span></span>
-    <span id="state">▶ playing</span>
+    <span id="state">🏠 menu</span>
   </div>
-  <canvas id="screen" width="640" height="360"></canvas>
+  <canvas id="screen" width="640" height="360" tabindex="0"></canvas>
   <div id="win"></div>
   <div class="help">
-    <b class="key">A / D</b> or <b class="key">← →</b> move &nbsp;·&nbsp;
+    <b class="key">Menus:</b> <b class="key">↑ / ↓</b> + <b class="key">ENTER</b>, or click &nbsp;·&nbsp;
+    <b class="key">In game:</b> <b class="key">A / D</b> or <b class="key">← →</b> move,
     <b class="key">SPACE</b>, <b class="key">W</b> or <b class="key">↑</b> jump &nbsp;·&nbsp;
-    <b class="key">R</b> restart<br>
-    Hop the platforms, grab all 8 gold coins, stomp the purple slimes (don't touch their sides!),
-    and reach the red flag at the far right.
+    <b class="key">ESC</b> back to menu &nbsp;·&nbsp; <b class="key">R</b> full reset<br>
+    Adventure (3 levels), Boss Fight, Math Quiz, Robot Race and Infinite Explore.
+    Multiplayer needs the live room server, so it's greyed out in this experiment.
+    Click the game first if the keys don't respond.
   </div>
 </div>
 <script src="game.js"></script>

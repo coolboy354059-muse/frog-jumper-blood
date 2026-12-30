@@ -1,6 +1,6 @@
 # Frog Jumper — Blood Edition (Experimental) 🐸
 
-An **experimental** 2D side-view slice of Frog Jumper, written entirely in
+An **experimental** edition of Frog Jumper written entirely in
 [Blood](https://github.com/anomalyco/blood) — a new programming language
 designed for AI coding agents — and compiled to WebAssembly.
 
@@ -9,25 +9,42 @@ here: https://coolboy354059.github.io/frog-jumper-2d/index-game.html
 
 ## What it is
 
-- One hand-built level: ground, a pit, 11 floating platforms
-- A green frog hero drawn from filled rectangles (body, belly, eyes, smile)
-- Run, jump, and side-scrolling camera that follows the frog
-- 8 gold coins to collect
-- 2 purple slimes patrolling platforms — stomp them for a bounce, but don't
-  touch their sides or you're back at the start
-- A finish flag at the far right — reach it to win and see your time + coins
+The Blood edition now mirrors the real game's front end: it boots to the
+same **home screen** (dark teal, pill buttons, lime primary) with the same
+mode list, and every offline mode is playable:
 
-Blood paints every pixel itself into a 640×360 software framebuffer;
-the host page (`index.html` + `game.js`) is glue only — keyboard in,
-framebuffer out. No WebGL, no canvas drawing calls.
+- **Adventure** — 3 hand-built levels (pits, staircases, patrolling
+  slimes, coins, a finish flag). Winning a level unlocks the next one;
+  pick your level on the level-select screen.
+- **Boss Fight** — one arena against a giant crowned slime boss with an
+  HP bar. It hops at you and spits blobs; you have 3 hearts. Stomp it
+  5 times to win.
+- **Math Quiz** — an equation appears (addition / multiplication) with
+  three answer platforms. Hop on the right one to score; a wrong hop
+  costs a heart. First to 10 correct wins.
+- **Robot Race** — race a robot frog across Adventure Level 1. First to
+  the flag wins.
+- **Infinite Explore** — an endless, procedurally generated course.
+  Score is distance + coins; fall (or touch a slime's side) and the run
+  is over.
+- **Multiplayer** — shown on the menu greyed out: it needs the real
+  game's live room server, which a standalone wasm experiment can't
+  phone home to.
+
+Everything is drawn by Blood itself into a 640×360 software framebuffer —
+the frog, the menus, even the 5×7 pixel font is rendered rect by rect.
+The host page (`index.html` + `game.js`) is glue only: keyboard + mouse
+in, framebuffer out. No WebGL, no canvas drawing calls.
 
 ## Controls
 
-| Keys | Action |
-| --- | --- |
-| A / D or ← / → | Move |
-| Space, W, or ↑ | Jump |
-| R | Restart |
+| Where | Keys / input | Action |
+| --- | --- | --- |
+| Menus | ↑ / ↓ + Enter, or mouse click | Choose a mode / level |
+| In game | A / D or ← / → | Move |
+| In game | Space, W, or ↑ | Jump |
+| In game | Esc, or the on-screen MENU pill | Back to the home screen |
+| Anywhere | R | Full reset |
 
 ## Play it
 
@@ -44,13 +61,14 @@ Requires the Blood toolchain (v0.0.26):
 
 ```sh
 blood check
-blood test    # 8 tests: physics, coins, slimes, win condition
+blood test    # 22 tests: physics, menus, modes, win/lose conditions
 blood build --target wasm32-unknown-unknown --emit cdylib -o game.wasm
+node smoke.mjs  # boots the wasm in Node and dumps frames
 ```
 
 ## Layout
 
-- `src/main.blood` — the whole game: physics, renderer, level, tests
+- `src/main.blood` — the whole game: menus, all modes, physics, renderer, tests
 - `package.blood` — package manifest
 - `index.html`, `game.js` — browser host page (glue only)
 - `game.wasm` — the compiled game

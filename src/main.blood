@@ -2,18 +2,22 @@ namespace frog_jumper_blood
 
 // ============================================================================
 // Frog Jumper — Blood Edition (EXPERIMENTAL)
-// A 2D side-view slice of Frog Jumper written in the Blood language and
-// compiled to WebAssembly. Blood computes every pixel into an RGBA
-// framebuffer owned by the host page (640x360, upscaled by CSS with
-// default smooth scaling). The host page is glue only: keyboard in,
-// framebuffer out.
+// A 2D Frog Jumper written in the Blood language and compiled to
+// WebAssembly, with the real game's home screen and offline modes:
+// Adventure (3 levels), Boss Fight, Math Quiz, Robot Race and Infinite
+// Explore. (Multiplayer needs the live room server, so it is shown on the
+// menu greyed out.) Blood computes every pixel into an RGBA framebuffer
+// owned by the host page (640x360, upscaled by CSS with default smooth
+// scaling). The host page is glue only: keyboard + mouse in, framebuffer
+// out.
 //
 // Exports (JS host):
-//   game_init(fb_ptr) -> handle        game_update(handle, dt_ms, keys)
+//   game_init(fb_ptr) -> handle
+//   game_update(handle, dt_ms, keys, mx, my, mdown)
 //   game_fb_ptr / game_width / game_height / game_score / game_coins_total
-//   game_time_ms / game_state (0=playing, 1=won) / game_drop
-// Keys bitmask: 1=left (A / ArrowLeft)  2=right (D / ArrowRight)
-//               16=jump (Space / W / ArrowUp)
+//   game_time_ms / game_state (0=playing, 1=won, 2=lost) / game_mode
+//   game_drop
+// Keys bitmask: 1=left  2=right  4=up  8=down  16=jump  32=enter  64=esc
 // World: pixels, y grows DOWNWARD (screen-style). View is 640x360.
 // ============================================================================
 
@@ -25,6 +29,181 @@ fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 
 fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16) | 0xFF000000
+}
+
+// ---------- 5x7 bitmap font ----------
+// Each glyph is a u64: 7 rows of 5 bits, top row in the highest bits.
+// Within a row, the highest of the 5 bits is the leftmost pixel.
+
+fn glyph(c: u8) -> u64 {
+    match c {
+        32 => 0, // space
+        33 => 0b00100_00100_00100_00100_00100_00000_00100, // !
+        39 => 0b00100_00100_01000_00000_00000_00000_00000, // '
+        40 => 0b00010_00100_01000_01000_01000_00100_00010, // (
+        41 => 0b01000_00100_00010_00010_00010_00100_01000, // )
+        43 => 0b00000_00100_00100_01110_00100_00100_00000, // +
+        45 => 0b00000_00000_00000_01110_00000_00000_00000, // -
+        46 => 0b00000_00000_00000_00000_00000_01100_01100, // .
+        47 => 0b00001_00010_00010_00100_01000_01000_10000, // /
+        48 => 0b01110_10001_10011_10101_11001_10001_01110, // 0
+        49 => 0b00100_01100_00100_00100_00100_00100_01110, // 1
+        50 => 0b01110_10001_00001_00110_01000_10000_11111, // 2
+        51 => 0b11111_00010_00100_00010_00001_10001_01110, // 3
+        52 => 0b00010_00110_01010_10010_11111_00010_00010, // 4
+        53 => 0b11111_10000_11110_00001_00001_10001_01110, // 5
+        54 => 0b00110_01000_10000_11110_10001_10001_01110, // 6
+        55 => 0b11111_00001_00010_00100_01000_01000_01000, // 7
+        56 => 0b01110_10001_10001_01110_10001_10001_01110, // 8
+        57 => 0b01110_10001_10001_01111_00001_00010_01100, // 9
+        58 => 0b00000_01100_01100_00000_01100_01100_00000, // :
+        61 => 0b00000_00000_11111_00000_11111_00000_00000, // =
+        63 => 0b01110_10001_00001_00110_00100_00000_00100, // ?
+        65 => 0b01110_10001_10001_11111_10001_10001_10001, // A
+        66 => 0b11110_10001_10001_11110_10001_10001_11110, // B
+        67 => 0b01110_10001_10000_10000_10000_10001_01110, // C
+        68 => 0b11100_10010_10001_10001_10001_10010_11100, // D
+        69 => 0b11111_10000_10000_11110_10000_10000_11111, // E
+        70 => 0b11111_10000_10000_11110_10000_10000_10000, // F
+        71 => 0b01110_10001_10000_10111_10001_10001_01111, // G
+        72 => 0b10001_10001_10001_11111_10001_10001_10001, // H
+        73 => 0b01110_00100_00100_00100_00100_00100_01110, // I
+        74 => 0b00111_00010_00010_00010_00010_10010_01100, // J
+        75 => 0b10001_10010_10100_11000_10100_10010_10001, // K
+        76 => 0b10000_10000_10000_10000_10000_10000_11111, // L
+        77 => 0b10001_11011_10101_10101_10001_10001_10001, // M
+        78 => 0b10001_10001_11001_10101_10011_10001_10001, // N
+        79 => 0b01110_10001_10001_10001_10001_10001_01110, // O
+        80 => 0b11110_10001_10001_11110_10000_10000_10000, // P
+        81 => 0b01110_10001_10001_10001_10101_10010_01101, // Q
+        82 => 0b11110_10001_10001_11110_10100_10010_10001, // R
+        83 => 0b01111_10000_10000_01110_00001_00001_11110, // S
+        84 => 0b11111_00100_00100_00100_00100_00100_00100, // T
+        85 => 0b10001_10001_10001_10001_10001_10001_01110, // U
+        86 => 0b10001_10001_10001_10001_10001_01010_00100, // V
+        87 => 0b10001_10001_10001_10101_10101_10101_01010, // W
+        88 => 0b10001_01010_00100_00100_00100_01010_10001, // X
+        89 => 0b10001_01010_00100_00100_00100_00100_00100, // Y
+        90 => 0b11111_00001_00010_00100_01000_10000_11111, // Z
+        _ => 0,
+    }
+}
+
+fn fill_rect(p: std.ffi.MutPtr<u32>, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) needs { std.Unsafe } {
+    let cx0 = if x0 < 0 { 0 } else { x0 }
+    let cy0 = if y0 < 0 { 0 } else { y0 }
+    let cx1 = if x1 > 640 { 640 } else { x1 }
+    let cy1 = if y1 > 360 { 360 } else { y1 }
+    if cx1 > cx0 && cy1 > cy0 {
+        for y in cy0..cy1 {
+            for x in cx0..cx1 {
+                std.ffi.MutPtr.write_at<u32>(p, (y * 640 + x).to_u64(), color)
+            }
+        }
+    }
+}
+
+// Draw one glyph at (x, y) with pixel scale; returns x just past it.
+fn draw_glyph(p: std.ffi.MutPtr<u32>, x: i64, y: i64, scale: i64, color: u32, c: u8) -> i64 needs { std.Unsafe } {
+    let pat = glyph(c)
+    if pat != 0 {
+        for r in 0..7 {
+            let rowbits = (pat >> ((6 - r) * 5)) & 31
+            if rowbits != 0 {
+                for cc in 0..5 {
+                    if (rowbits >> (4 - cc)) & 1 == 1 {
+                        fill_rect(p, x + cc.to_i64() * scale, y + r.to_i64() * scale, x + (cc.to_i64() + 1) * scale, y + (r.to_i64() + 1) * scale, color)
+                    }
+                }
+            }
+        }
+    }
+    x + 6 * scale
+}
+
+fn text_w(text: [u8], scale: i64) -> i64 {
+    let n = text.len().to_i64()
+    if n == 0 { 0 } else { n * 6 * scale - scale }
+}
+
+// Draw text starting at (x, y); returns x just past the last glyph.
+fn draw_text(p: std.ffi.MutPtr<u32>, x: i64, y: i64, scale: i64, color: u32, text: [u8]) -> i64 needs { std.Unsafe } {
+    let cx = x
+    for i in 0..text.len() {
+        cx = draw_glyph(p, cx, y, scale, color, text[i])
+    }
+    cx
+}
+
+fn draw_text_c(p: std.ffi.MutPtr<u32>, y: i64, scale: i64, color: u32, text: [u8]) needs { std.Unsafe } {
+    let x = (640 - text_w(text, scale)) / 2
+    let _ = draw_text(p, x, y, scale, color, text)
+}
+
+// Draw an unsigned number; returns x just past the last digit.
+fn draw_num(p: std.ffi.MutPtr<u32>, x: i64, y: i64, scale: i64, color: u32, n: u32) -> i64 needs { std.Unsafe } {
+    if n == 0 {
+        return draw_glyph(p, x, y, scale, color, 48)
+    }
+    let digits: [u8; 10] = [48, 48, 48, 48, 48, 48, 48, 48, 48, 48]
+    let count: u64 = 0
+    let m = n
+    while m > 0 {
+        digits[count] = (48 + (m % 10)).to_u8()
+        count = count + 1
+        m = m / 10
+    }
+    let cx = x
+    let i = count
+    while i > 0 {
+        i = i - 1
+        cx = draw_glyph(p, cx, y, scale, color, digits[i])
+    }
+    cx
+}
+
+fn num_digits(n: u32) -> u32 {
+    if n == 0 { return 1 }
+    let d: u32 = 0
+    let m = n
+    while m > 0 { d = d + 1; m = m / 10 }
+    d
+}
+
+fn draw_num_c(p: std.ffi.MutPtr<u32>, cx: i64, y: i64, scale: i64, color: u32, n: u32) needs { std.Unsafe } {
+    let w = num_digits(n).to_i64() * 6 * scale - scale
+    let _ = draw_num(p, cx - w / 2, y, scale, color, n)
+}
+
+// Draw a timer as M:SS.T; returns x just past the end.
+fn draw_time(p: std.ffi.MutPtr<u32>, x: i64, y: i64, scale: i64, color: u32, ms: u32) -> i64 needs { std.Unsafe } {
+    let tenths = ms / 100
+    let mins = tenths / 600
+    let secs = (tenths / 10) % 60
+    let tenth = tenths % 10
+    let cx = draw_num(p, x, y, scale, color, mins)
+    let cx2 = draw_glyph(p, cx, y, scale, color, 58) // :
+    let cx3 = draw_glyph(p, cx2, y, scale, color, (48 + secs / 10).to_u8())
+    let cx4 = draw_glyph(p, cx3, y, scale, color, (48 + secs % 10).to_u8())
+    let cx5 = draw_glyph(p, cx4, y, scale, color, 46) // .
+    draw_glyph(p, cx5, y, scale, color, (48 + tenth).to_u8())
+}
+
+fn draw_time_c(p: std.ffi.MutPtr<u32>, y: i64, scale: i64, color: u32, ms: u32) needs { std.Unsafe } {
+    let chars = num_digits(ms / 60000).to_i64() + 5
+    let w = chars * 6 * scale - scale
+    let _ = draw_time(p, (640 - w) / 2, y, scale, color, ms)
+}
+
+// A heart (for lives displays), drawn from rects at (x, y), size ~13x12.
+fn draw_heart(p: std.ffi.MutPtr<u32>, x: i64, y: i64, color: u32) needs { std.Unsafe } {
+    fill_rect(p, x, y + 2, x + 5, y + 6, color)
+    fill_rect(p, x + 8, y + 2, x + 13, y + 6, color)
+    fill_rect(p, x, y + 4, x + 13, y + 8, color)
+    fill_rect(p, x + 2, y + 8, x + 11, y + 10, color)
+    fill_rect(p, x + 4, y + 10, x + 9, y + 12, color)
+    fill_rect(p, x + 6, y + 12, x + 7, y + 13, color)
+    fill_rect(p, x + 1, y + 3, x + 3, y + 5, rgb(255, 170, 180))
 }
 
 // ---------- world types ----------
@@ -44,11 +223,41 @@ pub struct Slime {
     x: f32, y: f32,        // top-left corner (y fixed: sits on its platform)
     minx: f32, maxx: f32,  // patrol range for the left edge
     dir: f32,              // +1 / -1
+    hx: f32, hd: f32,      // home position / direction (for respawn resets)
     alive: bool,
 }
 
+@derive(Copy)
+pub struct Blob { x: f32, y: f32, vx: f32, vy: f32, alive: bool }
+
+// Screens.
+const SCR_MENU: u32 = 0
+const SCR_LEVELS: u32 = 1
+const SCR_PLAY: u32 = 2
+const SCR_BOSS: u32 = 3
+const SCR_MATH: u32 = 4
+// Modes (for SCR_PLAY: Adventure / Robot Race / Infinite share the world step).
+const MODE_ADV: u32 = 0
+const MODE_BOSS: u32 = 1
+const MODE_MATH: u32 = 2
+const MODE_RACE: u32 = 3
+const MODE_INF: u32 = 4
+
 pub struct Game {
     fb: u64,            // host framebuffer address (u32 pixels, 640x360)
+    screen: u32,
+    mode: u32,
+    result: u32,        // 0 = in play, 1 = won, 2 = lost (result overlay)
+    result_prev: u32,
+    ov_sel: u32,        // focused button on the result overlay
+    menu_sel: u32,      // focused menu button (0..5; 5 = multiplayer, disabled)
+    level_sel: u32,     // focused level on the level-select screen (0..2)
+    cur_level: u32,     // adventure level in play (1..3)
+    unlocked: u32,      // highest adventure level unlocked (1..3)
+    // pointer (host-fed; mx = 10000 when the pointer has not been seen)
+    mx: i64, my: i64, mdown: bool, prev_mdown: bool,
+    prev_keys: u32,
+    // frog
     px: f32, py: f32,   // frog top-left
     vx: f32, vy: f32,
     on_ground: bool,
@@ -57,77 +266,488 @@ pub struct Game {
     plats: Vec<Plat>,
     coins: Vec<Coin>,
     slimes: Vec<Slime>,
+    level_w: f32,
+    flag_x: f32,
+    has_flag: bool,
+    start_x: f32, start_y: f32,
     total_coins: u32,
-    score: u32,
-    time_ms: u32,
-    time_s: f32,
+    score: u32,         // coins collected in the current run
+    time_ms: u32,       // run timer (freezes when a result is reached)
+    time_s: f32,        // free-running animation clock
     won: bool,
     win_ms: u32,
+    hearts: u32,
+    invuln_s: f32,      // frog hurt-invulnerability timer (boss mode)
+    rng: u32,
+    run_count: u32,
+    // boss fight
+    bx: f32, by: f32, bvx: f32, bvy: f32,
+    boss_hp: u32,
+    boss_ground: bool,
+    boss_face: f32,
+    boss_wait_s: f32,   // pause between boss hops
+    boss_hurt_s: f32,   // brief window after a stomp (no double-stomp)
+    spit_s: f32,        // blob spit timer
+    blobs: Vec<Blob>,
+    // math quiz
+    mq_a: u32, mq_b: u32, mq_op: u32,   // op: 0 = +, 1 = x
+    ans: [u32; 3],
+    correct_idx: u32,
+    math_score: u32,    // correct answers so far (first to 10)
+    msg_kind: u32,      // 0 = none, 1 = CORRECT flash, 2 = WRONG flash
+    msg_s: f32,         // feedback timer
+    // robot race
+    rx: f32, ry: f32, rvx: f32, rvy: f32,
+    r_ground: bool,
+    robot_done: bool,
+    robot_ms: u32,
+    // infinite explore
+    gen_x: f32,         // generation frontier
+    prune_x: f32,       // camera x at the last prune
 }
 
 const FROG_W: f32 = 30.0
 const FROG_H: f32 = 26.0
 const GROUND_TOP: f32 = 320.0
-const LEVEL_W: f32 = 2600.0
-const FLAG_X: f32 = 2400.0
 const START_X: f32 = 40.0
+const BOSS_W: f32 = 62.0
+const BOSS_H: f32 = 46.0
+const BOSS_MAX_HP: u32 = 5
+const MATH_TARGET: u32 = 10
 
 fn plat(x: f32, y: f32, w: f32, h: f32, color: u32) -> Plat {
     Plat { x, y, w, h, color }
 }
 
-fn new_game(fb: u64) -> Game {
+fn slime_on(x: f32, plat_top: f32, minx: f32, maxx: f32, dir: f32) -> Slime {
+    Slime { x, y: plat_top - 18.0, minx, maxx, dir, hx: x, hd: dir, alive: true }
+}
+
+// ---------- RNG (LCG; deterministic per seed) ----------
+
+fn rnd(mut s: Game) -> u32 {
+    s.rng = s.rng.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    (s.rng >> 16) & 32767
+}
+
+fn rnd_range(mut s: Game, n: u32) -> u32 {
+    if n == 0 { 0 } else { rnd(mut s) % n }
+}
+
+// ---------- level builders ----------
+
+fn build_level(mut s: Game, n: u32) {
     let grass = rgb(74, 160, 74)
     let wood = rgb(166, 116, 64)
     let stone = rgb(120, 128, 148)
+    s.plats = Vec.new<Plat>()
+    s.coins = Vec.new<Coin>()
+    s.slimes = Vec.new<Slime>()
+    s.has_flag = true
+    s.start_x = START_X
+    s.start_y = GROUND_TOP - FROG_H
 
+    if n == 1 {
+        s.level_w = 2600.0
+        s.flag_x = 2400.0
+        // Ground, with a pit between x=1100 and x=1220.
+        s.plats.push(plat(0.0, GROUND_TOP, 1100.0, 40.0, grass))
+        s.plats.push(plat(1220.0, GROUND_TOP, 1380.0, 40.0, grass))
+        s.plats.push(plat(180.0, 250.0, 90.0, 14.0, wood))
+        s.plats.push(plat(330.0, 190.0, 90.0, 14.0, wood))
+        s.plats.push(plat(480.0, 250.0, 130.0, 14.0, stone))
+        s.plats.push(plat(640.0, 180.0, 90.0, 14.0, wood))
+        s.plats.push(plat(790.0, 240.0, 90.0, 14.0, wood))
+        s.plats.push(plat(950.0, 170.0, 90.0, 14.0, stone))
+        s.plats.push(plat(1150.0, 240.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1330.0, 180.0, 130.0, 14.0, stone))
+        s.plats.push(plat(1560.0, 250.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1720.0, 190.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1900.0, 250.0, 90.0, 14.0, stone))
+        s.coins.push(Coin { cx: 225.0, cy: 218.0, taken: false })
+        s.coins.push(Coin { cx: 375.0, cy: 158.0, taken: false })
+        s.coins.push(Coin { cx: 545.0, cy: 218.0, taken: false })
+        s.coins.push(Coin { cx: 685.0, cy: 148.0, taken: false })
+        s.coins.push(Coin { cx: 835.0, cy: 208.0, taken: false })
+        s.coins.push(Coin { cx: 995.0, cy: 138.0, taken: false })
+        s.coins.push(Coin { cx: 1195.0, cy: 208.0, taken: false })
+        s.coins.push(Coin { cx: 1395.0, cy: 148.0, taken: false })
+        s.slimes.push(slime_on(500.0, 250.0, 484.0, 576.0, 1.0))
+        s.slimes.push(slime_on(1420.0, 180.0, 1334.0, 1426.0, -1.0))
+        s.total_coins = 8
+    } else if n == 2 {
+        s.level_w = 3000.0
+        s.flag_x = 2850.0
+        // Ground with pits at 900..1010 and 2100..2190.
+        s.plats.push(plat(0.0, GROUND_TOP, 900.0, 40.0, grass))
+        s.plats.push(plat(1010.0, GROUND_TOP, 1090.0, 40.0, grass))
+        s.plats.push(plat(2190.0, GROUND_TOP, 810.0, 40.0, grass))
+        s.plats.push(plat(150.0, 255.0, 90.0, 14.0, wood))
+        s.plats.push(plat(300.0, 195.0, 90.0, 14.0, wood))
+        s.plats.push(plat(460.0, 140.0, 90.0, 14.0, wood))
+        s.plats.push(plat(620.0, 200.0, 130.0, 14.0, stone))
+        s.plats.push(plat(820.0, 150.0, 90.0, 14.0, wood))
+        s.plats.push(plat(960.0, 235.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1130.0, 180.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1290.0, 120.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1450.0, 190.0, 130.0, 14.0, stone))
+        s.plats.push(plat(1650.0, 250.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1820.0, 180.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1990.0, 235.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2130.0, 235.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2240.0, 170.0, 130.0, 14.0, stone))
+        s.plats.push(plat(2440.0, 230.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2600.0, 170.0, 90.0, 14.0, wood))
+        s.coins.push(Coin { cx: 195.0, cy: 223.0, taken: false })
+        s.coins.push(Coin { cx: 345.0, cy: 163.0, taken: false })
+        s.coins.push(Coin { cx: 505.0, cy: 108.0, taken: false })
+        s.coins.push(Coin { cx: 685.0, cy: 168.0, taken: false })
+        s.coins.push(Coin { cx: 1005.0, cy: 203.0, taken: false })
+        s.coins.push(Coin { cx: 1335.0, cy: 88.0, taken: false })
+        s.coins.push(Coin { cx: 1515.0, cy: 158.0, taken: false })
+        s.coins.push(Coin { cx: 1865.0, cy: 148.0, taken: false })
+        s.coins.push(Coin { cx: 2305.0, cy: 138.0, taken: false })
+        s.coins.push(Coin { cx: 2645.0, cy: 138.0, taken: false })
+        s.slimes.push(slime_on(660.0, 200.0, 624.0, 716.0, 1.0))
+        s.slimes.push(slime_on(1490.0, 190.0, 1454.0, 1546.0, -1.0))
+        s.slimes.push(slime_on(2280.0, 170.0, 2244.0, 2336.0, 1.0))
+        s.total_coins = 10
+    } else {
+        s.level_w = 3400.0
+        s.flag_x = 3250.0
+        // Ground with pits at 700..830, 1600..1700 and 2500..2640.
+        s.plats.push(plat(0.0, GROUND_TOP, 700.0, 40.0, grass))
+        s.plats.push(plat(830.0, GROUND_TOP, 770.0, 40.0, grass))
+        s.plats.push(plat(1700.0, GROUND_TOP, 800.0, 40.0, grass))
+        s.plats.push(plat(2640.0, GROUND_TOP, 760.0, 40.0, grass))
+        // Staircase up and down.
+        s.plats.push(plat(140.0, 260.0, 80.0, 14.0, wood))
+        s.plats.push(plat(250.0, 205.0, 80.0, 14.0, wood))
+        s.plats.push(plat(360.0, 150.0, 80.0, 14.0, wood))
+        s.plats.push(plat(470.0, 205.0, 80.0, 14.0, wood))
+        s.plats.push(plat(580.0, 255.0, 80.0, 14.0, wood))
+        s.plats.push(plat(760.0, 230.0, 90.0, 14.0, wood))
+        s.plats.push(plat(920.0, 170.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1080.0, 120.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1240.0, 180.0, 130.0, 14.0, stone))
+        s.plats.push(plat(1440.0, 240.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1660.0, 230.0, 90.0, 14.0, wood))
+        s.plats.push(plat(1830.0, 160.0, 130.0, 14.0, stone))
+        s.plats.push(plat(2030.0, 100.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2190.0, 160.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2350.0, 225.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2560.0, 235.0, 90.0, 14.0, wood))
+        s.plats.push(plat(2730.0, 170.0, 130.0, 14.0, stone))
+        s.plats.push(plat(2930.0, 230.0, 90.0, 14.0, wood))
+        s.plats.push(plat(3080.0, 170.0, 90.0, 14.0, wood))
+        s.coins.push(Coin { cx: 400.0, cy: 118.0, taken: false })
+        s.coins.push(Coin { cx: 805.0, cy: 198.0, taken: false })
+        s.coins.push(Coin { cx: 965.0, cy: 138.0, taken: false })
+        s.coins.push(Coin { cx: 1125.0, cy: 88.0, taken: false })
+        s.coins.push(Coin { cx: 1305.0, cy: 148.0, taken: false })
+        s.coins.push(Coin { cx: 1485.0, cy: 208.0, taken: false })
+        s.coins.push(Coin { cx: 1895.0, cy: 128.0, taken: false })
+        s.coins.push(Coin { cx: 2075.0, cy: 68.0, taken: false })
+        s.coins.push(Coin { cx: 2395.0, cy: 193.0, taken: false })
+        s.coins.push(Coin { cx: 2605.0, cy: 203.0, taken: false })
+        s.coins.push(Coin { cx: 2795.0, cy: 138.0, taken: false })
+        s.coins.push(Coin { cx: 3125.0, cy: 138.0, taken: false })
+        s.slimes.push(slime_on(1280.0, 180.0, 1244.0, 1336.0, 1.0))
+        s.slimes.push(slime_on(1870.0, 160.0, 1834.0, 1926.0, -1.0))
+        s.slimes.push(slime_on(2770.0, 170.0, 2734.0, 2826.0, 1.0))
+        s.slimes.push(slime_on(400.0, 320.0, 340.0, 560.0, 1.0))
+        s.total_coins = 12
+    }
+}
+
+// ---------- run setup ----------
+
+fn reset_frog(mut s: Game) {
+    s.px = s.start_x
+    s.py = s.start_y
+    s.vx = 0.0
+    s.vy = 0.0
+    s.on_ground = false
+    s.face = 1.0
+    s.camx = 0.0
+}
+
+fn reset_run(mut s: Game) {
+    s.result = 0
+    s.won = false
+    s.win_ms = 0
+    s.time_ms = 0
+    s.score = 0
+    s.hearts = 3
+    s.invuln_s = 0.0
+    s.msg_kind = 0
+    s.msg_s = 0.0
+    s.run_count = s.run_count + 1
+    reset_frog(mut s)
+}
+
+fn start_adventure(mut s: Game, n: u32) {
+    build_level(mut s, n)
+    s.mode = MODE_ADV
+    s.screen = SCR_PLAY
+    s.cur_level = n
+    reset_run(mut s)
+}
+
+fn start_race(mut s: Game) {
+    build_level(mut s, 1)
+    s.mode = MODE_RACE
+    s.screen = SCR_PLAY
+    s.cur_level = 1
+    s.rx = START_X
+    s.ry = GROUND_TOP - FROG_H
+    s.rvx = 0.0
+    s.rvy = 0.0
+    s.r_ground = false
+    s.robot_done = false
+    s.robot_ms = 0
+    reset_run(mut s)
+}
+
+fn start_boss(mut s: Game) {
+    let grass = rgb(74, 160, 74)
+    let stone = rgb(120, 128, 148)
+    s.plats = Vec.new<Plat>()
+    s.plats.push(plat(0.0, GROUND_TOP, 640.0, 40.0, grass))
+    s.plats.push(plat(60.0, 240.0, 110.0, 14.0, stone))
+    s.plats.push(plat(470.0, 240.0, 110.0, 14.0, stone))
+    s.coins = Vec.new<Coin>()
+    s.slimes = Vec.new<Slime>()
+    s.blobs = Vec.new<Blob>()
+    s.level_w = 640.0
+    s.has_flag = false
+    s.flag_x = 0.0
+    s.start_x = 60.0
+    s.start_y = GROUND_TOP - FROG_H
+    s.total_coins = 0
+    s.mode = MODE_BOSS
+    s.screen = SCR_BOSS
+    s.bx = 430.0
+    s.by = GROUND_TOP - BOSS_H
+    s.bvx = 0.0
+    s.bvy = 0.0
+    s.boss_hp = BOSS_MAX_HP
+    s.boss_ground = false
+    s.boss_face = -1.0
+    s.boss_wait_s = 0.6
+    s.boss_hurt_s = 0.0
+    s.spit_s = 1.6
+    reset_run(mut s)
+}
+
+fn new_question(mut s: Game) {
+    s.mq_op = rnd_range(mut s, 2)
+    if s.mq_op == 0 {
+        s.mq_a = 12 + rnd_range(mut s, 78)
+        s.mq_b = 12 + rnd_range(mut s, 78)
+    } else {
+        s.mq_a = 3 + rnd_range(mut s, 9)
+        s.mq_b = 3 + rnd_range(mut s, 9)
+    }
+    let correct = if s.mq_op == 0 { s.mq_a + s.mq_b } else { s.mq_a * s.mq_b }
+    let cand1 = correct + 1 + rnd_range(mut s, 9)
+    let cand2v = correct - 1 - rnd_range(mut s, 9)
+    let cand2 = if cand2v == 0 || cand2v == cand1 { correct + 11 + rnd_range(mut s, 9) } else { cand2v }
+    s.correct_idx = rnd_range(mut s, 3)
+    let others: [u32; 2] = [cand1, cand2]
+    let oi: u64 = 0
+    for i in 0..3 {
+        if i.to_u32() == s.correct_idx {
+            s.ans[i] = correct
+        } else {
+            s.ans[i] = others[oi]
+            oi = oi + 1
+        }
+    }
+    s.msg_kind = 0
+    s.msg_s = 0.0
+}
+
+fn start_math(mut s: Game) {
+    let grass = rgb(74, 160, 74)
+    let wood = rgb(166, 116, 64)
+    s.plats = Vec.new<Plat>()
+    s.plats.push(plat(0.0, GROUND_TOP, 640.0, 40.0, grass))
+    // Answer platforms (indices 1..3), then two step platforms (4..5).
+    s.plats.push(plat(55.0, 205.0, 120.0, 14.0, wood))
+    s.plats.push(plat(262.0, 205.0, 120.0, 14.0, wood))
+    s.plats.push(plat(470.0, 205.0, 120.0, 14.0, wood))
+    s.plats.push(plat(120.0, 262.0, 90.0, 14.0, wood))
+    s.plats.push(plat(430.0, 262.0, 90.0, 14.0, wood))
+    s.coins = Vec.new<Coin>()
+    s.slimes = Vec.new<Slime>()
+    s.level_w = 640.0
+    s.has_flag = false
+    s.flag_x = 0.0
+    s.start_x = 305.0
+    s.start_y = GROUND_TOP - FROG_H
+    s.total_coins = 0
+    s.mode = MODE_MATH
+    s.screen = SCR_MATH
+    s.math_score = 0
+    reset_run(mut s)
+    new_question(mut s)
+}
+
+// ---------- infinite explore generation ----------
+
+fn gen_chunk(mut s: Game) {
+    let grass = rgb(74, 160, 74)
+    let wood = rgb(166, 116, 64)
+    let stone = rgb(120, 128, 148)
+    let r = rnd_range(mut s, 100)
+    let gap = if r < 28 { 90.0 + rnd_range(mut s, 50).to_f32() } else { 0.0 }
+    if gap > 0.0 {
+        // A floating platform bridges the pit, with a coin over it.
+        s.plats.push(plat(s.gen_x + gap / 2.0 - 45.0, 238.0, 90.0, 14.0, wood))
+        if rnd_range(mut s, 100) < 70 {
+            s.coins.push(Coin { cx: s.gen_x + gap / 2.0, cy: 206.0, taken: false })
+        }
+    }
+    let gx = s.gen_x + gap
+    let seg = 240.0 + rnd_range(mut s, 200).to_f32()
+    s.plats.push(plat(gx, GROUND_TOP, seg, 40.0, grass))
+    let nf = rnd_range(mut s, 3)
+    for _ in 0..nf {
+        let fx = gx + 20.0 + rnd_range(mut s, (seg - 130.0).to_u32()).to_f32()
+        let fy = 250.0 - rnd_range(mut s, 90).to_f32()
+        let fc = if rnd_range(mut s, 100) < 30 { stone } else { wood }
+        s.plats.push(plat(fx, fy, 90.0, 14.0, fc))
+        if rnd_range(mut s, 100) < 45 {
+            s.coins.push(Coin { cx: fx + 45.0, cy: fy - 32.0, taken: false })
+        }
+    }
+    if seg > 300.0 && rnd_range(mut s, 100) < 50 {
+        let sx = gx + 60.0 + rnd_range(mut s, (seg - 160.0).to_u32()).to_f32()
+        s.slimes.push(slime_on(sx, GROUND_TOP, gx + 6.0, gx + seg - 36.0, 1.0))
+    }
+    if rnd_range(mut s, 100) < 40 {
+        s.coins.push(Coin { cx: gx + seg / 2.0, cy: GROUND_TOP - 32.0, taken: false })
+    }
+    s.gen_x = gx + seg
+    s.level_w = s.gen_x
+}
+
+fn gen_infinite(mut s: Game) {
+    while s.gen_x < s.camx + 980.0 {
+        gen_chunk(mut s)
+    }
+}
+
+fn prune_infinite(mut s: Game) {
+    if s.camx - s.prune_x < 240.0 { return }
+    let cutoff = s.camx - 280.0
     let plats = Vec.new<Plat>()
-    // Ground, with a pit between x=1100 and x=1220.
-    plats.push(plat(0.0, GROUND_TOP, 1100.0, 40.0, grass))
-    plats.push(plat(1220.0, GROUND_TOP, 1380.0, 40.0, grass))
-    // Floating platforms.
-    plats.push(plat(180.0, 250.0, 90.0, 14.0, wood))
-    plats.push(plat(330.0, 190.0, 90.0, 14.0, wood))
-    plats.push(plat(480.0, 250.0, 130.0, 14.0, stone))   // slime 1 patrols
-    plats.push(plat(640.0, 180.0, 90.0, 14.0, wood))
-    plats.push(plat(790.0, 240.0, 90.0, 14.0, wood))
-    plats.push(plat(950.0, 170.0, 90.0, 14.0, stone))
-    plats.push(plat(1150.0, 240.0, 90.0, 14.0, wood))    // over the pit
-    plats.push(plat(1330.0, 180.0, 130.0, 14.0, stone))  // slime 2 patrols
-    plats.push(plat(1560.0, 250.0, 90.0, 14.0, wood))
-    plats.push(plat(1720.0, 190.0, 90.0, 14.0, wood))
-    plats.push(plat(1900.0, 250.0, 90.0, 14.0, stone))
-
+    for i in 0..s.plats.len() {
+        let pl = s.plats[i]
+        if pl.x + pl.w > cutoff { plats.push(pl) }
+    }
+    s.plats = plats
     let coins = Vec.new<Coin>()
-    coins.push(Coin { cx: 225.0, cy: 218.0, taken: false })
-    coins.push(Coin { cx: 375.0, cy: 158.0, taken: false })
-    coins.push(Coin { cx: 545.0, cy: 218.0, taken: false })  // slime 1's platform
-    coins.push(Coin { cx: 685.0, cy: 148.0, taken: false })
-    coins.push(Coin { cx: 835.0, cy: 208.0, taken: false })
-    coins.push(Coin { cx: 995.0, cy: 138.0, taken: false })
-    coins.push(Coin { cx: 1195.0, cy: 208.0, taken: false }) // over the pit
-    coins.push(Coin { cx: 1395.0, cy: 148.0, taken: false }) // slime 2's platform
-
+    for i in 0..s.coins.len() {
+        let c = s.coins[i]
+        if c.cx + 10.0 > cutoff { coins.push(c) }
+    }
+    s.coins = coins
     let slimes = Vec.new<Slime>()
-    // Slime size is 30x18; y = platform top - 18.
-    slimes.push(Slime { x: 500.0, y: 232.0, minx: 484.0, maxx: 576.0, dir: 1.0, alive: true })
-    slimes.push(Slime { x: 1420.0, y: 162.0, minx: 1334.0, maxx: 1426.0, dir: -1.0, alive: true })
+    for i in 0..s.slimes.len() {
+        let sl = s.slimes[i]
+        if sl.maxx > cutoff { slimes.push(sl) }
+    }
+    s.slimes = slimes
+    s.prune_x = s.camx
+}
 
+fn start_infinite(mut s: Game) {
+    let grass = rgb(74, 160, 74)
+    s.plats = Vec.new<Plat>()
+    s.plats.push(plat(0.0, GROUND_TOP, 520.0, 40.0, grass))
+    s.coins = Vec.new<Coin>()
+    s.slimes = Vec.new<Slime>()
+    s.level_w = 520.0
+    s.has_flag = false
+    s.flag_x = 0.0
+    s.start_x = START_X
+    s.start_y = GROUND_TOP - FROG_H
+    s.total_coins = 0
+    s.mode = MODE_INF
+    s.screen = SCR_PLAY
+    s.gen_x = 520.0
+    s.prune_x = 0.0
+    s.rng = 987654321 - s.run_count * 7919
+    reset_run(mut s)
+    gen_infinite(mut s)
+}
+
+fn new_game(fb: u64) -> Game {
     Game {
         fb,
+        screen: SCR_MENU,
+        mode: MODE_ADV,
+        result: 0,
+        result_prev: 0,
+        ov_sel: 0,
+        menu_sel: 0,
+        level_sel: 0,
+        cur_level: 1,
+        unlocked: 1,
+        mx: 10000, my: 10000, mdown: false, prev_mdown: false,
+        prev_keys: 0,
         px: START_X, py: GROUND_TOP - FROG_H,
         vx: 0.0, vy: 0.0,
         on_ground: false,
         face: 1.0,
         camx: 0.0,
-        plats, coins, slimes,
-        total_coins: 8,
+        plats: Vec.new<Plat>(),
+        coins: Vec.new<Coin>(),
+        slimes: Vec.new<Slime>(),
+        level_w: 640.0,
+        flag_x: 0.0,
+        has_flag: false,
+        start_x: START_X, start_y: GROUND_TOP - FROG_H,
+        total_coins: 0,
         score: 0,
         time_ms: 0,
         time_s: 0.0,
         won: false,
         win_ms: 0,
+        hearts: 3,
+        invuln_s: 0.0,
+        rng: 424242,
+        run_count: 0,
+        bx: 0.0, by: 0.0, bvx: 0.0, bvy: 0.0,
+        boss_hp: 0,
+        boss_ground: false,
+        boss_face: -1.0,
+        boss_wait_s: 0.0,
+        boss_hurt_s: 0.0,
+        spit_s: 0.0,
+        blobs: Vec.new<Blob>(),
+        mq_a: 0, mq_b: 0, mq_op: 0,
+        ans: [0, 0, 0],
+        correct_idx: 0,
+        math_score: 0,
+        msg_kind: 0,
+        msg_s: 0.0,
+        rx: 0.0, ry: 0.0, rvx: 0.0, rvy: 0.0,
+        r_ground: false,
+        robot_done: false,
+        robot_ms: 0,
+        gen_x: 0.0,
+        prune_x: 0.0,
     }
+}
+
+fn go_menu(mut s: Game) {
+    s.screen = SCR_MENU
+    s.result = 0
+    s.won = false
+    s.time_ms = 0
 }
 
 // ---------- physics ----------
@@ -139,16 +759,14 @@ fn overlaps(px: f32, py: f32, pw: f32, ph: f32, p: Plat) -> bool {
 fn reset_slimes(mut s: Game) {
     for sl in mut s.slimes {
         sl.alive = true
+        sl.x = sl.hx
+        sl.dir = sl.hd
     }
-    s.slimes[0].x = 500.0
-    s.slimes[0].dir = 1.0
-    s.slimes[1].x = 1420.0
-    s.slimes[1].dir = -1.0
 }
 
 fn respawn_player(mut s: Game) {
-    s.px = START_X
-    s.py = GROUND_TOP - FROG_H
+    s.px = s.start_x
+    s.py = s.start_y
     s.vx = 0.0
     s.vy = 0.0
     s.on_ground = false
@@ -181,7 +799,7 @@ fn substep(mut s: Game, h: f32, keys: u32) {
         }
     }
     if s.px < 0.0 { s.px = 0.0 }
-    if s.px > LEVEL_W - FROG_W { s.px = LEVEL_W - FROG_W }
+    if s.px > s.level_w - FROG_W { s.px = s.level_w - FROG_W }
 
     // Y axis: move, then land on tops / bonk on bottoms.
     let prev_bottom = s.py + FROG_H
@@ -200,6 +818,72 @@ fn substep(mut s: Game, h: f32, keys: u32) {
                 s.vy = 0.0
             }
         }
+    }
+}
+
+// Robot racer: same physics, driven by a simple routine — run right, and
+// jump when the floor runs out ahead or a wall blocks the way.
+fn robot_substep(mut s: Game, h: f32) {
+    if s.robot_done { return }
+    let front = s.rx + FROG_W + 4.0
+    let feet = s.ry + FROG_H
+    let floor_ahead = false
+    let wall_ahead = false
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if front >= p.x && front <= p.x + p.w && p.y >= feet - 2.0 && p.y <= feet + 30.0 {
+            floor_ahead = true
+        }
+        if overlaps(s.rx + FROG_W - 2.0, s.ry + 3.0, 8.0, FROG_H - 6.0, p) {
+            wall_ahead = true
+        }
+    }
+    s.rvx = 168.0
+    if s.r_ground && (!floor_ahead || wall_ahead) {
+        s.rvy = -435.0
+        s.r_ground = false
+    }
+    s.rvy = s.rvy + 920.0 * h
+    if s.rvy > 520.0 { s.rvy = 520.0 }
+
+    s.rx = s.rx + s.rvx * h
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if overlaps(s.rx, s.ry, FROG_W, FROG_H, p) {
+            if s.rvx > 0.0 {
+                s.rx = p.x - FROG_W
+            } else if s.rvx < 0.0 {
+                s.rx = p.x + p.w
+            }
+        }
+    }
+    if s.rx < 0.0 { s.rx = 0.0 }
+    if s.rx > s.level_w - FROG_W { s.rx = s.level_w - FROG_W }
+
+    let prev_bottom = s.ry + FROG_H
+    let prev_top = s.ry
+    s.ry = s.ry + s.rvy * h
+    s.r_ground = false
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if overlaps(s.rx, s.ry, FROG_W, FROG_H, p) {
+            if s.rvy >= 0.0 && prev_bottom <= p.y + 6.0 {
+                s.ry = p.y - FROG_H
+                s.rvy = 0.0
+                s.r_ground = true
+            } else if s.rvy < 0.0 && prev_top >= p.y + p.h - 6.0 {
+                s.ry = p.y + p.h
+                s.rvy = 0.0
+            }
+        }
+    }
+    // The robot restarts its run if it falls in a pit.
+    if s.ry > 430.0 {
+        s.rx = s.start_x
+        s.ry = s.start_y
+        s.rvx = 0.0
+        s.rvy = 0.0
+        s.r_ground = false
     }
 }
 
@@ -237,21 +921,293 @@ fn step_slimes(mut s: Game, dt: f32) {
         s.vy = -265.0
         s.on_ground = false
     } else if dead {
-        respawn_player(mut s)
+        if s.mode == MODE_INF {
+            // In Infinite Explore a side touch ends the run.
+            s.result = 2
+            s.win_ms = s.time_ms
+        } else {
+            respawn_player(mut s)
+        }
     }
 }
 
-fn step_game(mut s: Game, dt_ms: u32, keys: u32) {
-    let eff_keys = if s.won { 0 } else { keys }
-    if !s.won { s.time_ms = s.time_ms + dt_ms }
-    let dt0 = dt_ms.to_f32() / 1000.0
-    let dt = if dt0 > 0.05 { 0.05 } else { dt0 }
-    s.time_s = s.time_s + dt
+fn hurt_frog(mut s: Game) {
+    if s.invuln_s > 0.0 || s.result != 0 { return }
+    if s.hearts > 0 { s.hearts = s.hearts - 1 }
+    s.invuln_s = 1.2
+    s.vy = -240.0
+    s.on_ground = false
+    if s.hearts == 0 {
+        s.result = 2
+        s.win_ms = s.time_ms
+    }
+}
+
+// ---------- boss fight ----------
+
+fn boss_substep(mut s: Game, h: f32) {
+    s.bvy = s.bvy + 920.0 * h
+    if s.bvy > 520.0 { s.bvy = 520.0 }
+    s.bx = s.bx + s.bvx * h
+    if s.bx < 0.0 { s.bx = 0.0; s.bvx = 0.0 }
+    if s.bx > 640.0 - BOSS_W { s.bx = 640.0 - BOSS_W; s.bvx = 0.0 }
+    let prev_bottom = s.by + BOSS_H
+    let prev_top = s.by
+    s.by = s.by + s.bvy * h
+    s.boss_ground = false
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if overlaps(s.bx, s.by, BOSS_W, BOSS_H, p) {
+            if s.bvy >= 0.0 && prev_bottom <= p.y + 6.0 {
+                s.by = p.y - BOSS_H
+                s.bvy = 0.0
+                s.boss_ground = true
+            } else if s.bvy < 0.0 && prev_top >= p.y + p.h - 6.0 {
+                s.by = p.y + p.h
+                s.bvy = 0.0
+            }
+        }
+    }
+    if s.boss_ground {
+        s.bvx = 0.0
+        s.boss_wait_s = s.boss_wait_s - h
+        if s.boss_wait_s <= 0.0 {
+            let dir = if s.px + FROG_W / 2.0 >= s.bx + BOSS_W / 2.0 { 1.0 } else { -1.0 }
+            s.boss_face = dir
+            s.bvx = dir * 95.0
+            s.bvy = -400.0
+            s.boss_ground = false
+            s.boss_wait_s = 0.3 + rnd_range(mut s, 300).to_f32() / 1000.0
+        }
+    }
+}
+
+fn step_boss_fight(mut s: Game, dt: f32) {
     let h = dt / 4.0
     for _ in 0..4 {
-        substep(mut s, h, eff_keys)
+        boss_substep(mut s, h)
+    }
+    // Spit blobs at the frog.
+    s.spit_s = s.spit_s - dt
+    if s.spit_s <= 0.0 {
+        s.spit_s = 1.9 + rnd_range(mut s, 600).to_f32() / 1000.0
+        let dir = if s.px + FROG_W / 2.0 >= s.bx + BOSS_W / 2.0 { 1.0 } else { -1.0 }
+        s.boss_face = dir
+        s.blobs.push(Blob { x: s.bx + BOSS_W / 2.0 - 6.0 + dir * 30.0, y: s.by + 14.0, vx: dir * 155.0, vy: -30.0, alive: true })
+    }
+    // Blobs fly, fall, and splat on platforms.
+    let blob_hit = false
+    for b in mut s.blobs {
+        if b.alive {
+            b.vy = b.vy + 300.0 * dt
+            b.x = b.x + b.vx * dt
+            b.y = b.y + b.vy * dt
+            if b.y > 420.0 { b.alive = false }
+            for i in 0..s.plats.len() {
+                if overlaps(b.x, b.y, 12.0, 12.0, s.plats[i]) { b.alive = false }
+            }
+            if b.alive && s.px < b.x + 12.0 && s.px + FROG_W > b.x && s.py < b.y + 12.0 && s.py + FROG_H > b.y {
+                b.alive = false
+                blob_hit = true
+            }
+        }
+    }
+    if blob_hit { hurt_frog(mut s) }
+    // Frog vs boss: stomp to damage, touch the side and it hurts.
+    if s.result == 0
+        && s.px < s.bx + BOSS_W && s.px + FROG_W > s.bx
+        && s.py < s.by + BOSS_H && s.py + FROG_H > s.by {
+        if s.vy > 0.0 && (s.py + FROG_H) - s.by < 22.0 && s.boss_hurt_s <= 0.0 {
+            if s.boss_hp > 0 { s.boss_hp = s.boss_hp - 1 }
+            s.boss_hurt_s = 0.6
+            s.vy = -330.0
+            s.on_ground = false
+            if s.boss_hp == 0 {
+                s.result = 1
+                s.win_ms = s.time_ms
+            }
+        } else if s.vy <= 0.0 || (s.py + FROG_H) - s.by >= 22.0 {
+            hurt_frog(mut s)
+        }
+    }
+    if s.invuln_s > 0.0 { s.invuln_s = s.invuln_s - dt }
+    if s.boss_hurt_s > 0.0 { s.boss_hurt_s = s.boss_hurt_s - dt }
+}
+
+// ---------- UI helpers ----------
+
+fn btn_hit(s: Game, x: i64, y: i64, w: i64, h: i64) -> bool {
+    s.mx >= x && s.mx < x + w && s.my >= y && s.my < y + h
+}
+
+fn click_edge(s: Game) -> bool {
+    s.mdown && !s.prev_mdown
+}
+
+// Menu button geometry (shared by step + render).
+fn menu_btn_y(i: u32) -> i64 { 76 + i.to_i64() * 38 }
+
+fn menu_activate(mut s: Game, idx: u32) {
+    if idx == 0 {
+        s.screen = SCR_LEVELS
+        s.level_sel = 0
+    } else if idx == 1 {
+        start_boss(mut s)
+    } else if idx == 2 {
+        start_math(mut s)
+    } else if idx == 3 {
+        start_race(mut s)
+    } else if idx == 4 {
+        start_infinite(mut s)
+    }
+    // idx 5 = multiplayer: disabled in this experiment, does nothing.
+}
+
+fn step_menu(mut s: Game, keys: u32, pressed: u32) {
+    for i in 0..6 {
+        if btn_hit(s, 170, menu_btn_y(i.to_u32()), 300, 31) { s.menu_sel = i.to_u32() }
+    }
+    let nav = (pressed & 4) != 0 || (pressed & 8) != 0
+    if (pressed & 4) != 0 { s.menu_sel = (s.menu_sel + 5) % 6 }
+    if (pressed & 8) != 0 { s.menu_sel = (s.menu_sel + 1) % 6 }
+    if !nav {
+        if (pressed & 32) != 0 || (pressed & 16) != 0 {
+            if s.menu_sel != 5 { menu_activate(mut s, s.menu_sel) }
+        } else if click_edge(s) {
+            for i in 0..6 {
+                if i.to_u32() != 5 && btn_hit(s, 170, menu_btn_y(i.to_u32()), 300, 31) {
+                    s.menu_sel = i.to_u32()
+                    menu_activate(mut s, i.to_u32())
+                }
+            }
+        }
+    }
+}
+
+fn step_levels(mut s: Game, keys: u32, pressed: u32) {
+    for i in 0..3 {
+        if btn_hit(s, 40 + i.to_i64() * 200, 140, 160, 58) { s.level_sel = i.to_u32() }
+    }
+    let nav = (pressed & 1) != 0 || (pressed & 2) != 0 || (pressed & 4) != 0 || (pressed & 8) != 0
+    if (pressed & 1) != 0 && s.level_sel > 0 { s.level_sel = s.level_sel - 1 }
+    if (pressed & 2) != 0 && s.level_sel < 2 { s.level_sel = s.level_sel + 1 }
+    if (pressed & 64) != 0 {
+        s.screen = SCR_MENU
+        return
+    }
+    if !nav {
+        if (pressed & 32) != 0 || (pressed & 16) != 0 {
+            if s.level_sel + 1 <= s.unlocked { start_adventure(mut s, s.level_sel + 1) }
+        } else if click_edge(s) {
+            for i in 0..3 {
+                if i.to_u32() + 1 <= s.unlocked && btn_hit(s, 40 + i.to_i64() * 200, 140, 160, 58) {
+                    s.level_sel = i.to_u32()
+                    start_adventure(mut s, i.to_u32() + 1)
+                }
+            }
+        }
+    }
+}
+
+// ---------- result overlay ----------
+
+fn overlay_count(s: Game) -> u32 {
+    if s.mode == MODE_ADV && s.result == 1 && s.cur_level < 3 { 3 } else { 2 }
+}
+
+// Button action codes: 1 = NEXT, 2 = RETRY, 3 = MENU.
+fn overlay_action_code(s: Game, idx: u32) -> u32 {
+    if overlay_count(s) == 3 {
+        if idx == 0 { 1 } else if idx == 1 { 2 } else { 3 }
+    } else {
+        if idx == 0 { 2 } else { 3 }
+    }
+}
+
+fn overlay_btn_x(count: u32, idx: u32) -> i64 {
+    if count == 3 { 152 + idx.to_i64() * 116 } else { 152 + idx.to_i64() * 176 }
+}
+
+fn overlay_btn_w(count: u32) -> i64 {
+    if count == 3 { 104 } else { 160 }
+}
+
+fn do_overlay_action(mut s: Game, code: u32) {
+    if code == 1 {
+        start_adventure(mut s, s.cur_level + 1)
+    } else if code == 2 {
+        if s.screen == SCR_BOSS {
+            start_boss(mut s)
+        } else if s.screen == SCR_MATH {
+            start_math(mut s)
+        } else if s.mode == MODE_RACE {
+            start_race(mut s)
+        } else if s.mode == MODE_INF {
+            start_infinite(mut s)
+        } else {
+            start_adventure(mut s, s.cur_level)
+        }
+    } else {
+        go_menu(mut s)
+    }
+}
+
+fn step_overlay(mut s: Game, pressed: u32) {
+    let count = overlay_count(s)
+    for i in 0..count {
+        if btn_hit(s, overlay_btn_x(count, i), 216, overlay_btn_w(count), 30) { s.ov_sel = i }
+    }
+    if (pressed & 64) != 0 {
+        go_menu(mut s)
+        return
+    }
+    if (pressed & 1) != 0 { s.ov_sel = (s.ov_sel + count - 1) % count }
+    if (pressed & 2) != 0 { s.ov_sel = (s.ov_sel + 1) % count }
+    if (pressed & 32) != 0 || (pressed & 16) != 0 {
+        do_overlay_action(mut s, overlay_action_code(s, s.ov_sel))
+        return
+    }
+    if click_edge(s) {
+        for i in 0..count {
+            if btn_hit(s, overlay_btn_x(count, i), 216, overlay_btn_w(count), 30) {
+                s.ov_sel = i
+                do_overlay_action(mut s, overlay_action_code(s, i))
+                return
+            }
+        }
+    }
+}
+
+// The little MENU pill in the in-game HUD (top right).
+fn hud_menu_clicked(s: Game) -> bool {
+    click_edge(s) && btn_hit(s, 566, 3, 68, 20)
+}
+
+// ---------- per-screen steps ----------
+
+fn step_play(mut s: Game, dt_ms: u32, keys: u32, pressed: u32) {
+    if s.result != 0 {
+        step_overlay(mut s, pressed)
+        return
+    }
+    if (pressed & 64) != 0 || hud_menu_clicked(s) {
+        go_menu(mut s)
+        return
+    }
+    s.time_ms = s.time_ms + dt_ms
+    let dt0 = dt_ms.to_f32() / 1000.0
+    let dt = if dt0 > 0.05 { 0.05 } else { dt0 }
+    let h = dt / 4.0
+    for _ in 0..4 {
+        substep(mut s, h, keys)
+    }
+    if s.mode == MODE_RACE {
+        for _ in 0..4 {
+            robot_substep(mut s, h)
+        }
     }
     step_slimes(mut s, dt)
+    if s.result != 0 { return }
 
     // Coin pickup: frog center near the coin center.
     let fcx = s.px + FROG_W / 2.0
@@ -265,35 +1221,162 @@ fn step_game(mut s: Game, dt_ms: u32, keys: u32) {
     }
     s.score = s.score + got
 
-    // Finish flag: overlap the pole zone.
-    if !s.won && s.px + FROG_W > FLAG_X - 6.0 && s.px < FLAG_X + 22.0 && s.py + FROG_H > 200.0 {
-        s.won = true
-        s.win_ms = s.time_ms
+    // Finish flag.
+    if s.has_flag && s.px + FROG_W > s.flag_x - 6.0 && s.px < s.flag_x + 22.0 && s.py + FROG_H > 200.0 {
+        if s.mode == MODE_ADV {
+            s.won = true
+            s.result = 1
+            s.win_ms = s.time_ms
+            if s.cur_level + 1 > s.unlocked && s.cur_level < 3 {
+                s.unlocked = s.cur_level + 1
+            }
+        } else if s.mode == MODE_RACE {
+            s.won = true
+            s.result = 1
+            s.win_ms = s.time_ms
+        }
+    }
+    // Robot reaching the flag first ends the race.
+    if s.mode == MODE_RACE && !s.robot_done
+        && s.rx + FROG_W > s.flag_x - 6.0 && s.rx < s.flag_x + 22.0 && s.ry + FROG_H > 200.0 {
+        s.robot_done = true
+        s.robot_ms = s.time_ms
+        if s.result == 0 {
+            s.result = 2
+            s.win_ms = s.time_ms
+        }
     }
 
-    // Fell into a pit / off the world: back to the start.
+    // Fell into a pit / off the world.
     if s.py > 430.0 {
+        if s.mode == MODE_INF {
+            s.result = 2
+            s.win_ms = s.time_ms
+            return
+        }
         respawn_player(mut s)
+    }
+
+    if s.mode == MODE_INF {
+        gen_infinite(mut s)
+        prune_infinite(mut s)
     }
 
     // Camera follows the frog, clamped to the level.
     let target = s.px + FROG_W / 2.0 - 320.0
-    s.camx = fmin(fmax(target, 0.0), LEVEL_W - 640.0)
+    s.camx = fmin(fmax(target, 0.0), fmax(s.level_w - 640.0, 0.0))
 }
 
-// ---------- renderer ----------
+fn step_boss(mut s: Game, dt_ms: u32, keys: u32, pressed: u32) {
+    if s.result != 0 {
+        step_overlay(mut s, pressed)
+        return
+    }
+    if (pressed & 64) != 0 || hud_menu_clicked(s) {
+        go_menu(mut s)
+        return
+    }
+    s.time_ms = s.time_ms + dt_ms
+    let dt0 = dt_ms.to_f32() / 1000.0
+    let dt = if dt0 > 0.05 { 0.05 } else { dt0 }
+    let h = dt / 4.0
+    for _ in 0..4 {
+        substep(mut s, h, keys)
+    }
+    if s.py > 430.0 {
+        respawn_player(mut s)
+    }
+    step_boss_fight(mut s, dt)
+}
 
-fn fill_rect(p: std.ffi.MutPtr<u32>, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) needs { std.Unsafe } {
-    let cx0 = if x0 < 0 { 0 } else { x0 }
-    let cy0 = if y0 < 0 { 0 } else { y0 }
-    let cx1 = if x1 > 640 { 640 } else { x1 }
-    let cy1 = if y1 > 360 { 360 } else { y1 }
-    if cx1 > cx0 && cy1 > cy0 {
-        for y in cy0..cy1 {
-            for x in cx0..cx1 {
-                std.ffi.MutPtr.write_at<u32>(p, (y * 640 + x).to_u64(), color)
+fn step_math(mut s: Game, dt_ms: u32, keys: u32, pressed: u32) {
+    if s.result != 0 {
+        step_overlay(mut s, pressed)
+        return
+    }
+    if (pressed & 64) != 0 || hud_menu_clicked(s) {
+        go_menu(mut s)
+        return
+    }
+    s.time_ms = s.time_ms + dt_ms
+    let dt0 = dt_ms.to_f32() / 1000.0
+    let dt = if dt0 > 0.05 { 0.05 } else { dt0 }
+    let was_ground = s.on_ground
+    let h = dt / 4.0
+    for _ in 0..4 {
+        substep(mut s, h, keys)
+    }
+    if s.py > 430.0 {
+        respawn_player(mut s)
+    }
+    if s.msg_kind != 0 {
+        // Feedback pause: show CORRECT / WRONG, then move on.
+        s.msg_s = s.msg_s - dt
+        if s.msg_s <= 0.0 {
+            s.msg_kind = 0
+            if s.math_score >= MATH_TARGET {
+                s.result = 1
+                s.win_ms = s.time_ms
+            } else if s.hearts == 0 {
+                s.result = 2
+                s.win_ms = s.time_ms
+            } else {
+                respawn_player(mut s)
+                new_question(mut s)
             }
         }
+        return
+    }
+    // Landing on an answer platform answers the question.
+    if s.on_ground && !was_ground {
+        for i in 1..4 {
+            let p = s.plats[i]
+            if fabs(s.py + FROG_H - p.y) < 2.5 && s.px + FROG_W > p.x + 4.0 && s.px < p.x + p.w - 4.0 {
+                if (i - 1).to_u32() == s.correct_idx {
+                    s.math_score = s.math_score + 1
+                    s.msg_kind = 1
+                } else {
+                    if s.hearts > 0 { s.hearts = s.hearts - 1 }
+                    s.msg_kind = 2
+                }
+                s.msg_s = 1.15
+            }
+        }
+    }
+}
+
+// Master step: routes by screen, tracks key edges and the result overlay.
+fn step_game(mut s: Game, dt_ms: u32, keys: u32) {
+    let dt0 = dt_ms.to_f32() / 1000.0
+    let adt = if dt0 > 0.05 { 0.05 } else { dt0 }
+    s.time_s = s.time_s + adt
+    let pressed = keys & ~s.prev_keys
+    match s.screen {
+        0 => step_menu(mut s, keys, pressed),
+        1 => step_levels(mut s, keys, pressed),
+        3 => step_boss(mut s, dt_ms, keys, pressed),
+        4 => step_math(mut s, dt_ms, keys, pressed),
+        _ => step_play(mut s, dt_ms, keys, pressed),
+    }
+    if s.result != s.result_prev {
+        if s.result != 0 { s.ov_sel = 0 }
+        s.result_prev = s.result
+    }
+    s.prev_keys = keys
+    s.prev_mdown = s.mdown
+}
+
+// ---------- rendering ----------
+
+fn mode_score(s: Game) -> u32 {
+    if s.mode == MODE_MATH {
+        s.math_score
+    } else if s.mode == MODE_BOSS {
+        BOSS_MAX_HP - s.boss_hp
+    } else if s.mode == MODE_INF {
+        (s.px / 25.0).to_u32() + s.score * 15
+    } else {
+        s.score
     }
 }
 
@@ -304,37 +1387,7 @@ fn wrect(p: std.ffi.MutPtr<u32>, s: Game, wx: f32, wy: f32, w: f32, h: f32, colo
     fill_rect(p, sx, sy, sx + w.to_i64(), sy + h.to_i64(), color)
 }
 
-fn draw_frog(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
-    let x = s.px
-    let y = s.py
-    let body = rgb(46, 190, 80)
-    let dark = rgb(30, 140, 58)
-    let belly = rgb(196, 240, 178)
-    let white = rgb(250, 250, 250)
-    let black = rgb(16, 16, 20)
-    // Feet (one foot lifts alternately while running on the ground).
-    let lift: i64 = if s.on_ground && s.vx != 0.0 && (s.time_s * 6.0).to_i64() % 2 == 0 { 3 } else { 0 }
-    wrect(p, s, x + 2.0, y + 22.0 - lift.to_f32(), 9.0, 4.0, dark)
-    wrect(p, s, x + 19.0, y + 19.0 + lift.to_f32(), 9.0, 4.0, dark)
-    // Body.
-    wrect(p, s, x + 2.0, y + 8.0, 26.0, 15.0, body)
-    wrect(p, s, x + 5.0, y + 5.0, 20.0, 5.0, body)
-    // Belly.
-    wrect(p, s, x + 9.0, y + 14.0, 12.0, 8.0, belly)
-    // Eye stalks + eyes; pupils lean toward the facing direction.
-    let look: i64 = if s.face > 0.0 { 2 } else { 0 }
-    wrect(p, s, x + 4.0, y + 0.0, 7.0, 6.0, body)
-    wrect(p, s, x + 19.0, y + 0.0, 7.0, 6.0, body)
-    wrect(p, s, x + 4.0, y + 0.0, 7.0, 5.0, white)
-    wrect(p, s, x + 19.0, y + 0.0, 7.0, 5.0, white)
-    wrect(p, s, x + 5.0 + look.to_f32(), y + 1.0, 3.0, 3.0, black)
-    wrect(p, s, x + 20.0 + look.to_f32(), y + 1.0, 3.0, 3.0, black)
-    // Smile.
-    wrect(p, s, x + 11.0, y + 10.0, 8.0, 2.0, dark)
-}
-
-fn render(s: Game) needs { std.Unsafe } {
-    let p = std.ffi.MutPtr.from_raw<u32>(s.fb)
+fn draw_background(p: std.ffi.MutPtr<u32>, camx: f32) needs { std.Unsafe } {
     // Sky gradient.
     for y in 0..360 {
         let k = y.to_f32() / 360.0
@@ -347,19 +1400,189 @@ fn render(s: Game) needs { std.Unsafe } {
     }
     // Distant hills (slow parallax) and clouds.
     let hill = rgb(126, 199, 132)
-    let hillx = (s.camx * 0.4).to_i64()
+    let hillx = (camx * 0.4).to_i64()
     for i in 0..8 {
         let hx = i.to_i64() * 340 - (hillx % 340) - 60
         fill_rect(p, hx, 268, hx + 190, 360, hill)
     }
     let cloud = rgb(244, 250, 255)
-    let clx = (s.camx * 0.6).to_i64()
+    let clx = (camx * 0.6).to_i64()
     for i in 0..7 {
         let cx = i.to_i64() * 300 - (clx % 300) - 40
         let cy = 34 + (i % 3).to_i64() * 26
         fill_rect(p, cx, cy, cx + 74, cy + 16, cloud)
         fill_rect(p, cx + 16, cy - 9, cx + 54, cy + 16, cloud)
     }
+}
+
+// Screen-space frog (also used for the menu mascot).
+fn draw_frog_at(p: std.ffi.MutPtr<u32>, x: i64, y: i64, face: f32, time_s: f32, moving: bool, grounded: bool) needs { std.Unsafe } {
+    let body = rgb(46, 190, 80)
+    let dark = rgb(30, 140, 58)
+    let belly = rgb(196, 240, 178)
+    let white = rgb(250, 250, 250)
+    let black = rgb(16, 16, 20)
+    let lift: i64 = if grounded && moving && (time_s * 6.0).to_i64() % 2 == 0 { 3 } else { 0 }
+    fill_rect(p, x + 2, y + 22 - lift, x + 11, y + 26 - lift, dark)
+    fill_rect(p, x + 19, y + 19 + lift, x + 28, y + 23 + lift, dark)
+    fill_rect(p, x + 2, y + 8, x + 28, y + 23, body)
+    fill_rect(p, x + 5, y + 5, x + 25, y + 10, body)
+    fill_rect(p, x + 9, y + 14, x + 21, y + 22, belly)
+    let look: i64 = if face > 0.0 { 2 } else { 0 }
+    fill_rect(p, x + 4, y, x + 11, y + 6, body)
+    fill_rect(p, x + 19, y, x + 26, y + 6, body)
+    fill_rect(p, x + 4, y, x + 11, y + 5, white)
+    fill_rect(p, x + 19, y, x + 26, y + 5, white)
+    fill_rect(p, x + 5 + look, y + 1, x + 8 + look, y + 4, black)
+    fill_rect(p, x + 20 + look, y + 1, x + 23 + look, y + 4, black)
+    fill_rect(p, x + 11, y + 10, x + 19, y + 12, dark)
+}
+
+// Screen-space robot racer.
+fn draw_robot_at(p: std.ffi.MutPtr<u32>, x: i64, y: i64, time_s: f32, moving: bool, grounded: bool) needs { std.Unsafe } {
+    let body = rgb(150, 155, 165)
+    let dark = rgb(90, 95, 105)
+    let panel = rgb(200, 205, 215)
+    let red = rgb(235, 60, 60)
+    let lift: i64 = if grounded && moving && (time_s * 6.0).to_i64() % 2 == 0 { 3 } else { 0 }
+    fill_rect(p, x + 2, y + 22 - lift, x + 11, y + 26 - lift, dark)
+    fill_rect(p, x + 19, y + 19 + lift, x + 28, y + 23 + lift, dark)
+    // Antenna with a blinking tip.
+    fill_rect(p, x + 14, y - 5, x + 16, y + 1, dark)
+    let tip = if (time_s * 2.0).to_i64() % 2 == 0 { red } else { rgb(120, 30, 30) }
+    fill_rect(p, x + 13, y - 8, x + 17, y - 5, tip)
+    // Head + body.
+    fill_rect(p, x + 3, y, x + 27, y + 10, body)
+    fill_rect(p, x + 2, y + 10, x + 28, y + 23, body)
+    fill_rect(p, x + 9, y + 13, x + 21, y + 21, panel)
+    // Eyes (visor slit with two red eyes).
+    fill_rect(p, x + 5, y + 3, x + 25, y + 7, rgb(30, 30, 38))
+    fill_rect(p, x + 8, y + 4, x + 11, y + 6, red)
+    fill_rect(p, x + 19, y + 4, x + 22, y + 6, red)
+    fill_rect(p, x + 12, y + 17, x + 18, y + 19, dark)
+}
+
+// Pill-ish button in the real game's menu styles:
+// 0 = primary (lime), 1 = secondary (pale blue), 2 = ghost, 3 = disabled.
+fn draw_pill(p: std.ffi.MutPtr<u32>, x: i64, y: i64, w: i64, h: i64, color: u32) needs { std.Unsafe } {
+    fill_rect(p, x + 8, y, x + w - 8, y + h, color)
+    fill_rect(p, x, y + 8, x + w, y + h - 8, color)
+    fill_rect(p, x + 3, y + 3, x + w - 3, y + h - 3, color)
+}
+
+fn draw_button(p: std.ffi.MutPtr<u32>, x: i64, y: i64, w: i64, h: i64, scale: i64, label: [u8], style: u32, focused: bool) needs { std.Unsafe } {
+    let body = if style == 0 { rgb(157, 224, 83) } else if style == 1 { rgb(191, 223, 245) } else if style == 2 { rgb(24, 58, 72) } else { rgb(70, 84, 90) }
+    let top = if style == 0 { rgb(213, 255, 125) } else if style == 1 { rgb(239, 248, 255) } else if style == 2 { rgb(36, 78, 96) } else { rgb(88, 100, 106) }
+    let ink = if style == 0 { rgb(24, 52, 20) } else if style == 1 { rgb(16, 43, 54) } else if style == 2 { rgb(220, 240, 250) } else { rgb(165, 175, 180) }
+    if focused {
+        draw_pill(p, x - 3, y - 3, w + 6, h + 6, rgb(255, 255, 255))
+    }
+    draw_pill(p, x, y, w, h, body)
+    // Lighter top strip (the gradient's top half).
+    fill_rect(p, x + 6, y + 2, x + w - 6, y + h / 3, top)
+    fill_rect(p, x + 3, y + 6, x + w - 3, y + h / 3, top)
+    let tx = x + (w - text_w(label, scale)) / 2
+    let ty = y + (h - 7 * scale) / 2
+    let _ = draw_text(p, tx, ty, scale, ink, label)
+}
+
+fn draw_hearts(p: std.ffi.MutPtr<u32>, x: i64, y: i64, n: u32) needs { std.Unsafe } {
+    for i in 0..3 {
+        let col = if i.to_u32() < n { rgb(235, 60, 80) } else { rgb(70, 60, 60) }
+        draw_heart(p, x + i.to_i64() * 17, y, col)
+    }
+}
+
+// In-game top bar: mode info on the left, timer in the middle, MENU pill.
+fn draw_hud(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    fill_rect(p, 0, 0, 640, 26, rgb(10, 28, 18))
+    let pale = rgb(220, 240, 250)
+    if s.mode == MODE_BOSS {
+        draw_hearts(p, 8, 7, s.hearts)
+        draw_text(p, 210, 9, 1, rgb(255, 150, 150), "BOSS")
+        fill_rect(p, 258, 8, 418, 18, rgb(60, 20, 20))
+        // HP bar: the red shrinks as the boss is stomped.
+        let hpw = (156 * s.boss_hp / BOSS_MAX_HP).to_i64()
+        if hpw > 0 { fill_rect(p, 260, 10, 260 + hpw, 16, rgb(235, 60, 60)) }
+    } else if s.mode == MODE_MATH {
+        let x1 = draw_text(p, 8, 9, 1, pale, "SCORE ")
+        let x2 = draw_num(p, x1, 9, 1, rgb(250, 205, 55), s.math_score)
+        let x3 = draw_text(p, x2, 9, 1, pale, "/")
+        draw_num(p, x3, 9, 1, pale, MATH_TARGET)
+        draw_hearts(p, 478, 7, s.hearts)
+        draw_time_c(p, 9, 1, pale, s.time_ms)
+    } else if s.mode == MODE_INF {
+        let x1 = draw_text(p, 8, 9, 1, pale, "SCORE ")
+        draw_num(p, x1, 9, 1, rgb(250, 205, 55), mode_score(s))
+        draw_time_c(p, 9, 1, pale, s.time_ms)
+    } else {
+        let x1 = draw_text(p, 8, 9, 1, pale, "COINS ")
+        let x2 = draw_num(p, x1, 9, 1, rgb(250, 205, 55), s.score)
+        let x3 = draw_text(p, x2, 9, 1, pale, "/")
+        draw_num(p, x3, 9, 1, pale, s.total_coins)
+        draw_time_c(p, 9, 1, pale, s.time_ms)
+    }
+    draw_button(p, 566, 3, 68, 20, 1, "MENU", 2, false)
+}
+
+fn overlay_title(s: Game) -> str {
+    if s.result == 1 {
+        if s.mode == MODE_ADV { "LEVEL COMPLETE!" } else { "YOU WIN!" }
+    } else {
+        if s.mode == MODE_RACE { "ROBOT WINS!" } else if s.mode == MODE_INF { "RUN OVER!" } else { "GAME OVER" }
+    }
+}
+
+fn draw_overlay(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    fill_rect(p, 138, 90, 502, 270, rgb(213, 255, 125))
+    fill_rect(p, 142, 94, 498, 266, rgb(16, 43, 54))
+    let title_col = if s.result == 1 { rgb(213, 255, 125) } else { rgb(255, 110, 110) }
+    draw_text_c(p, 108, 3, title_col, overlay_title(s))
+    // Stats: time line.
+    let white = rgb(240, 248, 255)
+    let tchars = (5 + num_digits(s.win_ms / 60000) + 5).to_i64()
+    let tx = (640 - (tchars * 6 * 2 - 2)) / 2
+    let ex = draw_text(p, tx, 146, 2, white, "TIME ")
+    draw_time(p, ex, 146, 2, white, s.win_ms)
+    // Stats: mode line.
+    if s.mode == MODE_ADV || s.mode == MODE_RACE {
+        let achars = (6 + num_digits(s.score) + 1 + num_digits(s.total_coins)).to_i64()
+        let ax = (640 - (achars * 6 * 2 - 2)) / 2
+        let e1 = draw_text(p, ax, 170, 2, white, "COINS ")
+        let e2 = draw_num(p, e1, 170, 2, rgb(250, 205, 55), s.score)
+        let e3 = draw_text(p, e2, 170, 2, white, "/")
+        draw_num(p, e3, 170, 2, white, s.total_coins)
+    } else if s.mode == MODE_MATH {
+        let achars = (8 + num_digits(s.math_score) + 1 + num_digits(MATH_TARGET)).to_i64()
+        let ax = (640 - (achars * 6 * 2 - 2)) / 2
+        let e1 = draw_text(p, ax, 170, 2, white, "CORRECT ")
+        let e2 = draw_num(p, e1, 170, 2, rgb(250, 205, 55), s.math_score)
+        let e3 = draw_text(p, e2, 170, 2, white, "/")
+        draw_num(p, e3, 170, 2, white, MATH_TARGET)
+    } else if s.mode == MODE_INF {
+        let achars = (6 + num_digits(mode_score(s))).to_i64()
+        let ax = (640 - (achars * 6 * 2 - 2)) / 2
+        let e1 = draw_text(p, ax, 170, 2, white, "SCORE ")
+        draw_num(p, e1, 170, 2, rgb(250, 205, 55), mode_score(s))
+    } else if s.mode == MODE_BOSS {
+        if s.result == 1 {
+            draw_text_c(p, 170, 2, white, "BOSS DEFEATED!")
+        } else {
+            draw_text_c(p, 170, 2, white, "THE BOSS WINS!")
+        }
+    }
+    // Buttons.
+    let count = overlay_count(s)
+    for i in 0..count {
+        let code = overlay_action_code(s, i)
+        let label = if code == 1 { "NEXT" } else if code == 2 { "RETRY" } else { "MENU" }
+        let style = if code == 3 { 2 } else if code == 1 { 0 } else if count == 3 { 1 } else { 0 }
+        draw_button(p, overlay_btn_x(count, i), 216, overlay_btn_w(count), 30, 2, label, style, s.ov_sel == i)
+    }
+}
+
+fn draw_world(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_background(p, s.camx)
     // Platforms: bright top strip over a darker body.
     for i in 0..s.plats.len() {
         let pl = s.plats[i]
@@ -368,11 +1591,13 @@ fn render(s: Game) needs { std.Unsafe } {
         wrect(p, s, pl.x, pl.y, pl.w, 5.0, pl.color)
     }
     // Finish flag: pole, waving flag, gold tip.
-    let wave = std.f32.sin(s.time_s * 5.0) * 2.0
-    wrect(p, s, FLAG_X, 208.0, 5.0, 112.0, rgb(210, 214, 224))
-    wrect(p, s, FLAG_X + 5.0, 210.0 + wave, 30.0, 19.0, rgb(232, 52, 60))
-    wrect(p, s, FLAG_X + 5.0, 216.0 + wave, 30.0, 3.0, rgb(255, 210, 80))
-    wrect(p, s, FLAG_X - 2.0, 202.0, 9.0, 7.0, rgb(250, 205, 55))
+    if s.has_flag {
+        let wave = std.f32.sin(s.time_s * 5.0) * 2.0
+        wrect(p, s, s.flag_x, 208.0, 5.0, 112.0, rgb(210, 214, 224))
+        wrect(p, s, s.flag_x + 5.0, 210.0 + wave, 30.0, 19.0, rgb(232, 52, 60))
+        wrect(p, s, s.flag_x + 5.0, 216.0 + wave, 30.0, 3.0, rgb(255, 210, 80))
+        wrect(p, s, s.flag_x - 2.0, 202.0, 9.0, 7.0, rgb(250, 205, 55))
+    }
     // Coins: gold square with a pulsing shine core.
     for i in 0..s.coins.len() {
         let c = s.coins[i]
@@ -397,12 +1622,193 @@ fn render(s: Game) needs { std.Unsafe } {
             wrect(p, s, sl.x + 21.0, top + 4.0, 2.0, 2.0, rgb(16, 16, 20))
         }
     }
+    // The robot racer.
+    if s.mode == MODE_RACE {
+        draw_robot_at(p, (s.rx - s.camx).to_i64(), s.ry.to_i64(), s.time_s, !s.robot_done, s.r_ground)
+    }
     // The frog.
-    draw_frog(p, s)
-    // Win banner strip (the host page shows the full message too).
-    if s.won {
-        fill_rect(p, 120, 130, 520, 210, rgb(20, 51, 26))
-        fill_rect(p, 126, 136, 514, 204, rgb(38, 92, 48))
+    draw_frog_at(p, (s.px - s.camx).to_i64(), s.py.to_i64(), s.face, s.time_s, s.vx != 0.0, s.on_ground)
+}
+
+fn render_world(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_world(p, s)
+    draw_hud(p, s)
+    if s.result != 0 { draw_overlay(p, s) }
+}
+
+fn render_boss(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_background(p, 0.0)
+    for i in 0..s.plats.len() {
+        let pl = s.plats[i]
+        let bodyc = if pl.y >= GROUND_TOP { rgb(96, 66, 38) } else { pl.color }
+        fill_rect(p, pl.x.to_i64(), pl.y.to_i64(), (pl.x + pl.w).to_i64(), (pl.y + pl.h).to_i64(), bodyc)
+        fill_rect(p, pl.x.to_i64(), pl.y.to_i64(), (pl.x + pl.w).to_i64(), (pl.y + 5.0).to_i64(), pl.color)
+    }
+    // The giant slime boss.
+    let bx = s.bx.to_i64()
+    let by = s.by.to_i64()
+    let bodyc = if s.boss_hurt_s > 0.0 { rgb(205, 160, 255) } else { rgb(150, 74, 210) }
+    let sq = (std.f32.sin(s.time_s * 5.0) * 2.0).to_i64()
+    fill_rect(p, bx + 4, by + 14 + sq, bx + 58, by + 46, bodyc)
+    fill_rect(p, bx + 10, by + 5 + sq, bx + 52, by + 20 + sq, bodyc)
+    fill_rect(p, bx + 18, by + sq, bx + 44, by + 9 + sq, bodyc)
+    // Crown.
+    let gold = rgb(250, 205, 55)
+    fill_rect(p, bx + 15, by - 8 + sq, bx + 23, by + sq, gold)
+    fill_rect(p, bx + 27, by - 11 + sq, bx + 35, by + sq, gold)
+    fill_rect(p, bx + 39, by - 8 + sq, bx + 47, by + sq, gold)
+    // Angry eyes.
+    fill_rect(p, bx + 13, by + 17 + sq, bx + 23, by + 27 + sq, rgb(250, 250, 250))
+    fill_rect(p, bx + 39, by + 17 + sq, bx + 49, by + 27 + sq, rgb(250, 250, 250))
+    let look: i64 = if s.boss_face > 0.0 { 3 } else { 0 }
+    fill_rect(p, bx + 16 + look, by + 20 + sq, bx + 20 + look, by + 24 + sq, rgb(120, 10, 20))
+    fill_rect(p, bx + 42 + look, by + 20 + sq, bx + 46 + look, by + 24 + sq, rgb(120, 10, 20))
+    fill_rect(p, bx + 11, by + 13 + sq, bx + 24, by + 16 + sq, rgb(70, 30, 110))
+    fill_rect(p, bx + 38, by + 13 + sq, bx + 51, by + 16 + sq, rgb(70, 30, 110))
+    fill_rect(p, bx + 24, by + 37 + sq, bx + 38, by + 40 + sq, rgb(70, 30, 110))
+    // Blobs.
+    for i in 0..s.blobs.len() {
+        let b = s.blobs[i]
+        if b.alive {
+            fill_rect(p, b.x.to_i64(), b.y.to_i64(), (b.x + 12.0).to_i64(), (b.y + 12.0).to_i64(), rgb(120, 220, 90))
+            fill_rect(p, (b.x + 3.0).to_i64(), (b.y + 3.0).to_i64(), (b.x + 9.0).to_i64(), (b.y + 9.0).to_i64(), rgb(70, 160, 50))
+        }
+    }
+    // The frog (blinks while hurt-invulnerable).
+    let blink_off = s.invuln_s > 0.0 && (s.time_s * 10.0).to_i64() % 2 == 0
+    if !blink_off {
+        draw_frog_at(p, s.px.to_i64(), s.py.to_i64(), s.face, s.time_s, s.vx != 0.0, s.on_ground)
+    }
+    draw_hud(p, s)
+    if s.result != 0 { draw_overlay(p, s) }
+}
+
+fn render_math(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_background(p, 0.0)
+    for i in 0..s.plats.len() {
+        let pl = s.plats[i]
+        let bodyc = if pl.y >= GROUND_TOP { rgb(96, 66, 38) } else { pl.color }
+        fill_rect(p, pl.x.to_i64(), pl.y.to_i64(), (pl.x + pl.w).to_i64(), (pl.y + pl.h).to_i64(), bodyc)
+        fill_rect(p, pl.x.to_i64(), pl.y.to_i64(), (pl.x + pl.w).to_i64(), (pl.y + 5.0).to_i64(), pl.color)
+    }
+    // Answer numbers above the answer platforms.
+    for i in 0..3 {
+        let pl = s.plats[i + 1]
+        draw_num_c(p, (pl.x + pl.w / 2.0).to_i64(), (pl.y - 27.0).to_i64(), 2, rgb(255, 240, 170), s.ans[i])
+    }
+    draw_frog_at(p, s.px.to_i64(), s.py.to_i64(), s.face, s.time_s, s.vx != 0.0, s.on_ground)
+    // Question panel.
+    let border = if s.msg_kind == 1 { rgb(80, 220, 110) } else if s.msg_kind == 2 { rgb(240, 80, 80) } else { rgb(191, 223, 245) }
+    fill_rect(p, 68, 36, 572, 100, border)
+    fill_rect(p, 72, 40, 568, 96, rgb(16, 43, 54))
+    let da = num_digits(s.mq_a).to_i64()
+    let db = num_digits(s.mq_b).to_i64()
+    let chars = da + 1 + db + 2
+    let x0 = (640 - (chars * 18 - 3)) / 2
+    let e1 = draw_num(p, x0, 57, 3, rgb(240, 248, 255), s.mq_a)
+    let e2 = draw_glyph(p, e1, 57, 3, rgb(250, 205, 55), if s.mq_op == 0 { 43 } else { 88 })
+    let e3 = draw_num(p, e2, 57, 3, rgb(240, 248, 255), s.mq_b)
+    let e4 = draw_glyph(p, e3, 57, 3, rgb(240, 248, 255), 61)
+    draw_glyph(p, e4, 57, 3, rgb(213, 255, 125), 63)
+    // Feedback flash / prompt.
+    if s.msg_kind == 1 {
+        draw_text_c(p, 118, 3, rgb(80, 220, 110), "CORRECT!")
+    } else if s.msg_kind == 2 {
+        draw_text_c(p, 118, 3, rgb(255, 110, 110), "WRONG!")
+    } else {
+        draw_text_c(p, 336, 1, rgb(220, 240, 220), "HOP ON THE RIGHT ANSWER")
+    }
+    draw_hud(p, s)
+    if s.result != 0 { draw_overlay(p, s) }
+}
+
+// ---------- menu screens ----------
+
+fn menu_label(i: u32) -> str {
+    match i {
+        0 => "ADVENTURE",
+        1 => "BOSS FIGHT",
+        2 => "MATH",
+        3 => "ROBOT RACE",
+        4 => "INFINITE EXPLORE",
+        _ => "MULTIPLAYER",
+    }
+}
+
+fn draw_menu_bg(p: std.ffi.MutPtr<u32>) needs { std.Unsafe } {
+    fill_rect(p, 0, 0, 640, 360, rgb(16, 43, 54))
+    // Speckled stars.
+    for i in 0..42 {
+        let sx = (i * 173 + 40) % 630
+        let sy = (i * 97 + 20) % 290
+        let c = if i % 3 == 0 { rgb(52, 96, 112) } else { rgb(34, 70, 84) }
+        fill_rect(p, sx.to_i64(), sy.to_i64(), sx.to_i64() + 2, sy.to_i64() + 2, c)
+    }
+    // Distant hills + ground strip.
+    fill_rect(p, -20, 272, 240, 360, rgb(13, 34, 43))
+    fill_rect(p, 420, 282, 660, 360, rgb(13, 34, 43))
+    fill_rect(p, 0, 320, 640, 360, rgb(96, 66, 38))
+    fill_rect(p, 0, 320, 640, 325, rgb(74, 160, 74))
+}
+
+fn render_menu(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_menu_bg(p)
+    // A decorative spinning coin near the title.
+    let pulse = std.f32.sin(s.time_s * 4.0) * 1.2
+    let r = 9.0 + pulse
+    fill_rect(p, (88.0 - r).to_i64(), (26.0 - r).to_i64(), (88.0 + r).to_i64(), (26.0 + r).to_i64(), rgb(250, 205, 55))
+    fill_rect(p, (91.0 - r).to_i64(), (29.0 - r).to_i64(), (85.0 + r).to_i64(), (23.0 + r).to_i64(), rgb(255, 230, 120))
+    // Title with a dark-green shadow.
+    let tw = text_w("FROG JUMPER", 5)
+    draw_text(p, (640 - tw) / 2 + 3, 15, 5, rgb(24, 52, 20), "FROG JUMPER")
+    draw_text(p, (640 - tw) / 2, 12, 5, rgb(213, 255, 125), "FROG JUMPER")
+    draw_text_c(p, 54, 2, rgb(191, 223, 245), "BLOOD EDITION")
+    // Mode buttons.
+    for i in 0..6 {
+        let style = if i == 0 { 0 } else if i == 5 { 3 } else { 1 }
+        draw_button(p, 170, menu_btn_y(i.to_u32()), 300, 31, 2, menu_label(i.to_u32()), style, s.menu_sel == i.to_u32())
+    }
+    draw_text_c(p, 307, 1, rgb(150, 170, 175), "MULTIPLAYER NEEDS THE LIVE SERVER - NOT IN THIS EXPERIMENT")
+    // The mascot frog on the ground strip.
+    draw_frog_at(p, 516, 294, -1.0, s.time_s, false, true)
+    draw_text_c(p, 334, 1, rgb(220, 240, 220), "USE ARROWS AND ENTER - OR CLICK")
+}
+
+fn level_info(i: u32) -> str {
+    match i {
+        0 => "8 COINS - 2 SLIMES - A GENTLE START",
+        1 => "10 COINS - 3 SLIMES - TWO PITS",
+        _ => "12 COINS - 4 SLIMES - THE STAIRCASE",
+    }
+}
+
+fn render_levels(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    draw_menu_bg(p)
+    draw_text_c(p, 40, 4, rgb(213, 255, 125), "ADVENTURE")
+    draw_text_c(p, 82, 2, rgb(191, 223, 245), "SELECT LEVEL")
+    for i in 0..3 {
+        let locked = i.to_u32() + 1 > s.unlocked
+        let style = if locked { 3 } else { 1 }
+        let label = if i == 0 { "LEVEL 1" } else if i == 1 { "LEVEL 2" } else { "LEVEL 3" }
+        draw_button(p, 40 + i.to_i64() * 200, 140, 160, 58, 2, label, style, s.level_sel == i.to_u32())
+        if locked {
+            let lx = 40 + i.to_i64() * 200 + 80
+            draw_text(p, lx - text_w("LOCKED", 1) / 2, 206, 1, rgb(150, 170, 175), "LOCKED")
+        }
+    }
+    draw_text_c(p, 240, 1, rgb(220, 240, 250), level_info(s.level_sel))
+    draw_frog_at(p, 516, 294, -1.0, s.time_s, false, true)
+    draw_text_c(p, 334, 1, rgb(220, 240, 220), "ENTER - PLAY    ESC - BACK")
+}
+
+fn render(s: Game) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u32>(s.fb)
+    match s.screen {
+        0 => render_menu(p, s),
+        1 => render_levels(p, s),
+        3 => render_boss(p, s),
+        4 => render_math(p, s),
+        _ => render_world(p, s),
     }
 }
 
@@ -418,8 +1824,11 @@ pub fn game_init(fb_ptr: u32) -> u64 {
 }
 
 @export("game_update")
-pub fn game_update(h: u64, dt_ms: u32, keys: u32) -> u32 {
+pub fn game_update(h: u64, dt_ms: u32, keys: u32, mx: u32, my: u32, mdown: u32) -> u32 {
     let r = std.hot.try_with_box_mut<Game, u32>(h) { mut st =>
+        st.mx = mx.to_i64()
+        st.my = my.to_i64()
+        st.mdown = mdown != 0
         step_game(mut st, dt_ms, keys)
         provide { std.Unsafe } { render(st) }
         1
@@ -447,7 +1856,7 @@ pub fn game_height() -> u32 { 360 }
 
 @export("game_score")
 pub fn game_score(h: u64) -> u32 {
-    let r = std.hot.try_with_box<Game, u32>(h) { st => st.score }
+    let r = std.hot.try_with_box<Game, u32>(h) { st => mode_score(st) }
     match r {
         .Some(v) => v,
         .None => 0,
@@ -456,7 +1865,9 @@ pub fn game_score(h: u64) -> u32 {
 
 @export("game_coins_total")
 pub fn game_coins_total(h: u64) -> u32 {
-    let r = std.hot.try_with_box<Game, u32>(h) { st => st.total_coins }
+    let r = std.hot.try_with_box<Game, u32>(h) { st =>
+        if st.mode == MODE_MATH { MATH_TARGET } else if st.mode == MODE_BOSS { BOSS_MAX_HP } else { st.total_coins }
+    }
     match r {
         .Some(v) => v,
         .None => 0,
@@ -465,7 +1876,7 @@ pub fn game_coins_total(h: u64) -> u32 {
 
 @export("game_time_ms")
 pub fn game_time_ms(h: u64) -> u32 {
-    let r = std.hot.try_with_box<Game, u32>(h) { st => if st.won { st.win_ms } else { st.time_ms } }
+    let r = std.hot.try_with_box<Game, u32>(h) { st => if st.result != 0 { st.win_ms } else { st.time_ms } }
     match r {
         .Some(v) => v,
         .None => 0,
@@ -474,7 +1885,35 @@ pub fn game_time_ms(h: u64) -> u32 {
 
 @export("game_state")
 pub fn game_state(h: u64) -> u32 {
-    let r = std.hot.try_with_box<Game, u32>(h) { st => if st.won { 1 } else { 0 } }
+    let r = std.hot.try_with_box<Game, u32>(h) { st =>
+        if st.result == 1 || st.won { 1 } else if st.result == 2 { 2 } else { 0 }
+    }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+// 0 menu, 1 level select, 2 adventure, 3 boss, 4 math, 5 robot race, 6 infinite.
+@export("game_mode")
+pub fn game_mode(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st =>
+        if st.screen == SCR_MENU {
+            0
+        } else if st.screen == SCR_LEVELS {
+            1
+        } else if st.screen == SCR_BOSS {
+            3
+        } else if st.screen == SCR_MATH {
+            4
+        } else if st.mode == MODE_RACE {
+            5
+        } else if st.mode == MODE_INF {
+            6
+        } else {
+            2
+        }
+    }
     match r {
         .Some(v) => v,
         .None => 0,
@@ -493,6 +1932,7 @@ pub fn main() {
 
 test "player falls and lands on the ground" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     s.px = 70.0
     s.py = 120.0
     for _ in 0..90 {
@@ -504,6 +1944,7 @@ test "player falls and lands on the ground" {
 
 test "jump arc rises then lands again" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     for _ in 0..30 {
         step_game(mut s, 16, 0)
     }
@@ -525,6 +1966,7 @@ test "jump arc rises then lands again" {
 
 test "coin pickup increments the score" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     // Coin 1 hovers at (225, 218); stand on platform 1 under it.
     s.px = 210.0
     s.py = 250.0 - FROG_H
@@ -534,6 +1976,7 @@ test "coin pickup increments the score" {
 
 test "stomping a slime squishes it" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     // Drop the frog right on top of slime 1.
     s.px = s.slimes[0].x
     s.py = s.slimes[0].y - 60.0
@@ -547,6 +1990,7 @@ test "stomping a slime squishes it" {
 
 test "touching a slime from the side respawns at the start" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     // Place the frog overlapping slime 1 at platform height (not falling).
     s.px = s.slimes[0].x + 4.0
     s.py = 250.0 - FROG_H
@@ -556,28 +2000,33 @@ test "touching a slime from the side respawns at the start" {
     assert s.slimes[0].alive
 }
 
-test "reaching the finish flag wins" {
+test "reaching the finish flag wins and unlocks the next level" {
     let s = new_game(0)
-    s.px = FLAG_X - 10.0
+    start_adventure(mut s, 1)
+    s.px = s.flag_x - 10.0
     s.py = GROUND_TOP - FROG_H
     step_game(mut s, 16, 0)
     assert s.won
+    assert s.result == 1
     assert s.win_ms == s.time_ms
+    assert s.unlocked == 2
 }
 
 test "camera follows the frog and clamps at the level end" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     s.px = 2000.0
     s.py = GROUND_TOP - FROG_H
     step_game(mut s, 16, 0)
     assert s.camx > 1000.0
-    s.px = LEVEL_W - 60.0
+    s.px = s.level_w - 60.0
     step_game(mut s, 16, 0)
-    assert s.camx == LEVEL_W - 640.0
+    assert s.camx == s.level_w - 640.0
 }
 
 test "running right moves the frog" {
     let s = new_game(0)
+    start_adventure(mut s, 1)
     for _ in 0..30 {
         step_game(mut s, 16, 0)
     }
@@ -586,4 +2035,225 @@ test "running right moves the frog" {
         step_game(mut s, 16, 2)
     }
     assert s.px > x0 + 30.0
+}
+
+test "menu navigation selects boss and enter starts it" {
+    let s = new_game(0)
+    assert s.screen == SCR_MENU
+    step_game(mut s, 16, 8)   // down: focus moves to Boss Fight
+    step_game(mut s, 16, 0)
+    assert s.menu_sel == 1
+    step_game(mut s, 16, 32)  // enter
+    assert s.screen == SCR_BOSS
+    assert s.mode == MODE_BOSS
+    assert s.boss_hp == BOSS_MAX_HP
+}
+
+test "menu adventure goes to level select and locked levels stay locked" {
+    let s = new_game(0)
+    step_game(mut s, 16, 32)  // enter on Adventure (default focus)
+    assert s.screen == SCR_LEVELS
+    step_game(mut s, 16, 0)
+    step_game(mut s, 16, 2)   // right: focus level 2
+    step_game(mut s, 16, 0)
+    assert s.level_sel == 1
+    step_game(mut s, 16, 32)  // enter: still locked (unlocked == 1)
+    assert s.screen == SCR_LEVELS
+    step_game(mut s, 16, 1)   // left: back to level 1
+    step_game(mut s, 16, 0)
+    step_game(mut s, 16, 32)  // enter: play level 1
+    assert s.screen == SCR_PLAY
+    assert s.cur_level == 1
+}
+
+test "menu mouse click starts math mode" {
+    let s = new_game(0)
+    // Hover + click the MATH button (index 2).
+    s.mx = 320
+    s.my = menu_btn_y(2) + 10
+    s.mdown = true
+    step_game(mut s, 16, 0)
+    assert s.screen == SCR_MATH
+    assert s.math_score == 0
+    assert s.hearts == 3
+}
+
+test "esc returns from a mode to the menu" {
+    let s = new_game(0)
+    start_race(mut s)
+    step_game(mut s, 16, 64)
+    assert s.screen == SCR_MENU
+}
+
+test "levels 2 and 3 build with their coins and slimes" {
+    let s = new_game(0)
+    start_adventure(mut s, 2)
+    assert s.total_coins == 10
+    assert s.slimes.len() == 3
+    assert s.flag_x == 2850.0
+    start_adventure(mut s, 3)
+    assert s.total_coins == 12
+    assert s.slimes.len() == 4
+    assert s.flag_x == 3250.0
+}
+
+test "boss stomp lowers hp and five stomps win" {
+    let s = new_game(0)
+    start_boss(mut s)
+    assert s.boss_hp == BOSS_MAX_HP
+    for round in 0..5 {
+        // Pin the boss still on the ground, then drop the frog on its head.
+        s.bx = 430.0
+        s.by = GROUND_TOP - BOSS_H
+        s.bvx = 0.0
+        s.bvy = 0.0
+        s.boss_wait_s = 10.0
+        s.boss_hurt_s = 0.0
+        s.px = s.bx + 16.0
+        s.py = s.by - FROG_H - 26.0
+        s.vy = 120.0
+        s.invuln_s = 5.0  // keep the frog safe from side contact mid-test
+        let hp0 = s.boss_hp
+        for _ in 0..40 {
+            step_game(mut s, 16, 0)
+            if s.boss_hp < hp0 { break }
+        }
+        assert s.boss_hp == hp0 - 1
+        let _ = round
+    }
+    assert s.boss_hp == 0
+    assert s.result == 1
+}
+
+test "boss blob hit costs the frog a heart" {
+    let s = new_game(0)
+    start_boss(mut s)
+    for _ in 0..10 {
+        step_game(mut s, 16, 0)
+    }
+    let h0 = s.hearts
+    s.blobs.push(Blob { x: s.px + 4.0, y: s.py + 4.0, vx: 0.0, vy: 0.0, alive: true })
+    step_game(mut s, 16, 0)
+    assert s.hearts == h0 - 1
+}
+
+test "math correct answer scores and wrong answer costs a heart" {
+    let s = new_game(0)
+    start_math(mut s)
+    // Land on the correct answer platform.
+    let cp = s.plats[1 + s.correct_idx.to_u64()]
+    s.px = cp.x + 40.0
+    s.py = cp.y - FROG_H - 4.0
+    s.vy = 0.0
+    for _ in 0..20 {
+        step_game(mut s, 16, 0)
+        if s.msg_kind != 0 { break }
+    }
+    assert s.msg_kind == 1
+    assert s.math_score == 1
+    // Wait out the feedback pause; a new question appears.
+    for _ in 0..90 {
+        step_game(mut s, 16, 0)
+        if s.msg_kind == 0 { break }
+    }
+    assert s.msg_kind == 0
+    // Land on a wrong answer platform.
+    let wrong = (s.correct_idx + 1) % 3
+    let wp = s.plats[1 + wrong.to_u64()]
+    s.px = wp.x + 40.0
+    s.py = wp.y - FROG_H - 4.0
+    s.vy = 0.0
+    let h0 = s.hearts
+    for _ in 0..20 {
+        step_game(mut s, 16, 0)
+        if s.msg_kind != 0 { break }
+    }
+    assert s.msg_kind == 2
+    assert s.hearts == h0 - 1
+}
+
+test "math reaching ten correct wins" {
+    let s = new_game(0)
+    start_math(mut s)
+    s.math_score = MATH_TARGET - 1
+    let cp = s.plats[1 + s.correct_idx.to_u64()]
+    s.px = cp.x + 40.0
+    s.py = cp.y - FROG_H - 4.0
+    s.vy = 0.0
+    for _ in 0..20 {
+        step_game(mut s, 16, 0)
+        if s.msg_kind != 0 { break }
+    }
+    assert s.math_score == MATH_TARGET
+    for _ in 0..90 {
+        step_game(mut s, 16, 0)
+        if s.result != 0 { break }
+    }
+    assert s.result == 1
+}
+
+test "robot finishes the course on its own" {
+    let s = new_game(0)
+    start_race(mut s)
+    let finished = false
+    for _ in 0..4000 {
+        step_game(mut s, 16, 0)
+        if s.robot_done { finished = true; break }
+    }
+    assert finished
+    assert s.result == 2  // the idle frog loses the race
+}
+
+test "frog beating the robot to the flag wins the race" {
+    let s = new_game(0)
+    start_race(mut s)
+    s.px = s.flag_x - 10.0
+    s.py = GROUND_TOP - FROG_H
+    step_game(mut s, 16, 0)
+    assert s.result == 1
+    assert s.won
+}
+
+test "infinite explore generates ahead and prunes behind" {
+    let s = new_game(0)
+    start_infinite(mut s)
+    let g0 = s.gen_x
+    assert g0 > 900.0
+    // Simulate the camera deep into the world: generation must extend
+    // past it, and pruning must drop everything far behind.
+    s.camx = 3000.0
+    s.px = 3100.0
+    s.py = GROUND_TOP - FROG_H
+    gen_infinite(mut s)
+    assert s.gen_x > 3980.0
+    prune_infinite(mut s)
+    for i in 0..s.plats.len() {
+        assert s.plats[i].x + s.plats[i].w > 2720.0
+    }
+}
+
+test "infinite explore falling ends the run" {
+    let s = new_game(0)
+    start_infinite(mut s)
+    s.py = 500.0
+    step_game(mut s, 16, 0)
+    assert s.result == 2
+}
+
+test "result overlay retry restarts the mode" {
+    let s = new_game(0)
+    start_adventure(mut s, 1)
+    s.px = s.flag_x - 10.0
+    s.py = GROUND_TOP - FROG_H
+    step_game(mut s, 16, 0)
+    assert s.result == 1
+    // Overlay focus starts on NEXT (adventure win); move to RETRY and press enter.
+    step_game(mut s, 16, 2)
+    step_game(mut s, 16, 0)
+    assert s.ov_sel == 1
+    step_game(mut s, 16, 32)
+    assert s.result == 0
+    assert s.screen == SCR_PLAY
+    assert s.cur_level == 1
+    assert s.score == 0
 }
