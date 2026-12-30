@@ -1,0 +1,589 @@
+namespace frog_jumper_blood
+
+// ============================================================================
+// Frog Jumper — Blood Edition (EXPERIMENTAL)
+// A 2D side-view slice of Frog Jumper written in the Blood language and
+// compiled to WebAssembly. Blood computes every pixel into an RGBA
+// framebuffer owned by the host page (640x360, upscaled by CSS with
+// default smooth scaling). The host page is glue only: keyboard in,
+// framebuffer out.
+//
+// Exports (JS host):
+//   game_init(fb_ptr) -> handle        game_update(handle, dt_ms, keys)
+//   game_fb_ptr / game_width / game_height / game_score / game_coins_total
+//   game_time_ms / game_state (0=playing, 1=won) / game_drop
+// Keys bitmask: 1=left (A / ArrowLeft)  2=right (D / ArrowRight)
+//               16=jump (Space / W / ArrowUp)
+// World: pixels, y grows DOWNWARD (screen-style). View is 640x360.
+// ============================================================================
+
+// ---------- small helpers ----------
+
+fn fabs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    r | (g << 8) | (b << 16) | 0xFF000000
+}
+
+// ---------- world types ----------
+
+@derive(Copy)
+pub struct Plat {
+    x: f32, y: f32,   // top-left corner
+    w: f32, h: f32,
+    color: u32,
+}
+
+@derive(Copy)
+pub struct Coin { cx: f32, cy: f32, taken: bool }
+
+@derive(Copy)
+pub struct Slime {
+    x: f32, y: f32,        // top-left corner (y fixed: sits on its platform)
+    minx: f32, maxx: f32,  // patrol range for the left edge
+    dir: f32,              // +1 / -1
+    alive: bool,
+}
+
+pub struct Game {
+    fb: u64,            // host framebuffer address (u32 pixels, 640x360)
+    px: f32, py: f32,   // frog top-left
+    vx: f32, vy: f32,
+    on_ground: bool,
+    face: f32,          // +1 = facing right, -1 = facing left
+    camx: f32,          // camera left edge in world coords
+    plats: Vec<Plat>,
+    coins: Vec<Coin>,
+    slimes: Vec<Slime>,
+    total_coins: u32,
+    score: u32,
+    time_ms: u32,
+    time_s: f32,
+    won: bool,
+    win_ms: u32,
+}
+
+const FROG_W: f32 = 30.0
+const FROG_H: f32 = 26.0
+const GROUND_TOP: f32 = 320.0
+const LEVEL_W: f32 = 2600.0
+const FLAG_X: f32 = 2400.0
+const START_X: f32 = 40.0
+
+fn plat(x: f32, y: f32, w: f32, h: f32, color: u32) -> Plat {
+    Plat { x, y, w, h, color }
+}
+
+fn new_game(fb: u64) -> Game {
+    let grass = rgb(74, 160, 74)
+    let wood = rgb(166, 116, 64)
+    let stone = rgb(120, 128, 148)
+
+    let plats = Vec.new<Plat>()
+    // Ground, with a pit between x=1100 and x=1220.
+    plats.push(plat(0.0, GROUND_TOP, 1100.0, 40.0, grass))
+    plats.push(plat(1220.0, GROUND_TOP, 1380.0, 40.0, grass))
+    // Floating platforms.
+    plats.push(plat(180.0, 250.0, 90.0, 14.0, wood))
+    plats.push(plat(330.0, 190.0, 90.0, 14.0, wood))
+    plats.push(plat(480.0, 250.0, 130.0, 14.0, stone))   // slime 1 patrols
+    plats.push(plat(640.0, 180.0, 90.0, 14.0, wood))
+    plats.push(plat(790.0, 240.0, 90.0, 14.0, wood))
+    plats.push(plat(950.0, 170.0, 90.0, 14.0, stone))
+    plats.push(plat(1150.0, 240.0, 90.0, 14.0, wood))    // over the pit
+    plats.push(plat(1330.0, 180.0, 130.0, 14.0, stone))  // slime 2 patrols
+    plats.push(plat(1560.0, 250.0, 90.0, 14.0, wood))
+    plats.push(plat(1720.0, 190.0, 90.0, 14.0, wood))
+    plats.push(plat(1900.0, 250.0, 90.0, 14.0, stone))
+
+    let coins = Vec.new<Coin>()
+    coins.push(Coin { cx: 225.0, cy: 218.0, taken: false })
+    coins.push(Coin { cx: 375.0, cy: 158.0, taken: false })
+    coins.push(Coin { cx: 545.0, cy: 218.0, taken: false })  // slime 1's platform
+    coins.push(Coin { cx: 685.0, cy: 148.0, taken: false })
+    coins.push(Coin { cx: 835.0, cy: 208.0, taken: false })
+    coins.push(Coin { cx: 995.0, cy: 138.0, taken: false })
+    coins.push(Coin { cx: 1195.0, cy: 208.0, taken: false }) // over the pit
+    coins.push(Coin { cx: 1395.0, cy: 148.0, taken: false }) // slime 2's platform
+
+    let slimes = Vec.new<Slime>()
+    // Slime size is 30x18; y = platform top - 18.
+    slimes.push(Slime { x: 500.0, y: 232.0, minx: 484.0, maxx: 576.0, dir: 1.0, alive: true })
+    slimes.push(Slime { x: 1420.0, y: 162.0, minx: 1334.0, maxx: 1426.0, dir: -1.0, alive: true })
+
+    Game {
+        fb,
+        px: START_X, py: GROUND_TOP - FROG_H,
+        vx: 0.0, vy: 0.0,
+        on_ground: false,
+        face: 1.0,
+        camx: 0.0,
+        plats, coins, slimes,
+        total_coins: 8,
+        score: 0,
+        time_ms: 0,
+        time_s: 0.0,
+        won: false,
+        win_ms: 0,
+    }
+}
+
+// ---------- physics ----------
+
+fn overlaps(px: f32, py: f32, pw: f32, ph: f32, p: Plat) -> bool {
+    px < p.x + p.w && px + pw > p.x && py < p.y + p.h && py + ph > p.y
+}
+
+fn reset_slimes(mut s: Game) {
+    for sl in mut s.slimes {
+        sl.alive = true
+    }
+    s.slimes[0].x = 500.0
+    s.slimes[0].dir = 1.0
+    s.slimes[1].x = 1420.0
+    s.slimes[1].dir = -1.0
+}
+
+fn respawn_player(mut s: Game) {
+    s.px = START_X
+    s.py = GROUND_TOP - FROG_H
+    s.vx = 0.0
+    s.vy = 0.0
+    s.on_ground = false
+    reset_slimes(mut s)
+}
+
+fn substep(mut s: Game, h: f32, keys: u32) {
+    // Horizontal wish velocity: instant, arcade-style.
+    let ix = (if (keys & 2) != 0 { 1.0 } else { 0.0 }) - (if (keys & 1) != 0 { 1.0 } else { 0.0 })
+    s.vx = ix * 175.0
+    if ix != 0.0 { s.face = ix }
+
+    if (keys & 16) != 0 && s.on_ground {
+        s.vy = -435.0
+        s.on_ground = false
+    }
+    s.vy = s.vy + 920.0 * h
+    if s.vy > 520.0 { s.vy = 520.0 }
+
+    // X axis: move, then push out of any solid.
+    s.px = s.px + s.vx * h
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if overlaps(s.px, s.py, FROG_W, FROG_H, p) {
+            if s.vx > 0.0 {
+                s.px = p.x - FROG_W
+            } else if s.vx < 0.0 {
+                s.px = p.x + p.w
+            }
+        }
+    }
+    if s.px < 0.0 { s.px = 0.0 }
+    if s.px > LEVEL_W - FROG_W { s.px = LEVEL_W - FROG_W }
+
+    // Y axis: move, then land on tops / bonk on bottoms.
+    let prev_bottom = s.py + FROG_H
+    let prev_top = s.py
+    s.py = s.py + s.vy * h
+    s.on_ground = false
+    for i in 0..s.plats.len() {
+        let p = s.plats[i]
+        if overlaps(s.px, s.py, FROG_W, FROG_H, p) {
+            if s.vy >= 0.0 && prev_bottom <= p.y + 6.0 {
+                s.py = p.y - FROG_H
+                s.vy = 0.0
+                s.on_ground = true
+            } else if s.vy < 0.0 && prev_top >= p.y + p.h - 6.0 {
+                s.py = p.y + p.h
+                s.vy = 0.0
+            }
+        }
+    }
+}
+
+fn step_slimes(mut s: Game, dt: f32) {
+    for sl in mut s.slimes {
+        if sl.alive {
+            sl.x = sl.x + sl.dir * 42.0 * dt
+            if sl.x > sl.maxx {
+                sl.x = sl.maxx
+                sl.dir = -1.0
+            }
+            if sl.x < sl.minx {
+                sl.x = sl.minx
+                sl.dir = 1.0
+            }
+        }
+    }
+    // Contact with the frog.
+    let stomp = false
+    let dead = false
+    for sl in mut s.slimes {
+        if sl.alive
+            && s.px < sl.x + 30.0 && s.px + FROG_W > sl.x
+            && s.py < sl.y + 18.0 && s.py + FROG_H > sl.y {
+            // Falling onto the top sliver squishes; anything else hurts.
+            if s.vy > 0.0 && (s.py + FROG_H) - sl.y < 13.0 {
+                sl.alive = false
+                stomp = true
+            } else if !stomp {
+                dead = true
+            }
+        }
+    }
+    if stomp {
+        s.vy = -265.0
+        s.on_ground = false
+    } else if dead {
+        respawn_player(mut s)
+    }
+}
+
+fn step_game(mut s: Game, dt_ms: u32, keys: u32) {
+    let eff_keys = if s.won { 0 } else { keys }
+    if !s.won { s.time_ms = s.time_ms + dt_ms }
+    let dt0 = dt_ms.to_f32() / 1000.0
+    let dt = if dt0 > 0.05 { 0.05 } else { dt0 }
+    s.time_s = s.time_s + dt
+    let h = dt / 4.0
+    for _ in 0..4 {
+        substep(mut s, h, eff_keys)
+    }
+    step_slimes(mut s, dt)
+
+    // Coin pickup: frog center near the coin center.
+    let fcx = s.px + FROG_W / 2.0
+    let fcy = s.py + FROG_H / 2.0
+    let got: u32 = 0
+    for c in mut s.coins {
+        if !c.taken && fabs(fcx - c.cx) < 24.0 && fabs(fcy - c.cy) < 24.0 {
+            c.taken = true
+            got = got + 1
+        }
+    }
+    s.score = s.score + got
+
+    // Finish flag: overlap the pole zone.
+    if !s.won && s.px + FROG_W > FLAG_X - 6.0 && s.px < FLAG_X + 22.0 && s.py + FROG_H > 200.0 {
+        s.won = true
+        s.win_ms = s.time_ms
+    }
+
+    // Fell into a pit / off the world: back to the start.
+    if s.py > 430.0 {
+        respawn_player(mut s)
+    }
+
+    // Camera follows the frog, clamped to the level.
+    let target = s.px + FROG_W / 2.0 - 320.0
+    s.camx = fmin(fmax(target, 0.0), LEVEL_W - 640.0)
+}
+
+// ---------- renderer ----------
+
+fn fill_rect(p: std.ffi.MutPtr<u32>, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) needs { std.Unsafe } {
+    let cx0 = if x0 < 0 { 0 } else { x0 }
+    let cy0 = if y0 < 0 { 0 } else { y0 }
+    let cx1 = if x1 > 640 { 640 } else { x1 }
+    let cy1 = if y1 > 360 { 360 } else { y1 }
+    if cx1 > cx0 && cy1 > cy0 {
+        for y in cy0..cy1 {
+            for x in cx0..cx1 {
+                std.ffi.MutPtr.write_at<u32>(p, (y * 640 + x).to_u64(), color)
+            }
+        }
+    }
+}
+
+// World-space rect: converts through the camera.
+fn wrect(p: std.ffi.MutPtr<u32>, s: Game, wx: f32, wy: f32, w: f32, h: f32, color: u32) needs { std.Unsafe } {
+    let sx = (wx - s.camx).to_i64()
+    let sy = wy.to_i64()
+    fill_rect(p, sx, sy, sx + w.to_i64(), sy + h.to_i64(), color)
+}
+
+fn draw_frog(p: std.ffi.MutPtr<u32>, s: Game) needs { std.Unsafe } {
+    let x = s.px
+    let y = s.py
+    let body = rgb(46, 190, 80)
+    let dark = rgb(30, 140, 58)
+    let belly = rgb(196, 240, 178)
+    let white = rgb(250, 250, 250)
+    let black = rgb(16, 16, 20)
+    // Feet (one foot lifts alternately while running on the ground).
+    let lift: i64 = if s.on_ground && s.vx != 0.0 && (s.time_s * 6.0).to_i64() % 2 == 0 { 3 } else { 0 }
+    wrect(p, s, x + 2.0, y + 22.0 - lift.to_f32(), 9.0, 4.0, dark)
+    wrect(p, s, x + 19.0, y + 19.0 + lift.to_f32(), 9.0, 4.0, dark)
+    // Body.
+    wrect(p, s, x + 2.0, y + 8.0, 26.0, 15.0, body)
+    wrect(p, s, x + 5.0, y + 5.0, 20.0, 5.0, body)
+    // Belly.
+    wrect(p, s, x + 9.0, y + 14.0, 12.0, 8.0, belly)
+    // Eye stalks + eyes; pupils lean toward the facing direction.
+    let look: i64 = if s.face > 0.0 { 2 } else { 0 }
+    wrect(p, s, x + 4.0, y + 0.0, 7.0, 6.0, body)
+    wrect(p, s, x + 19.0, y + 0.0, 7.0, 6.0, body)
+    wrect(p, s, x + 4.0, y + 0.0, 7.0, 5.0, white)
+    wrect(p, s, x + 19.0, y + 0.0, 7.0, 5.0, white)
+    wrect(p, s, x + 5.0 + look.to_f32(), y + 1.0, 3.0, 3.0, black)
+    wrect(p, s, x + 20.0 + look.to_f32(), y + 1.0, 3.0, 3.0, black)
+    // Smile.
+    wrect(p, s, x + 11.0, y + 10.0, 8.0, 2.0, dark)
+}
+
+fn render(s: Game) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u32>(s.fb)
+    // Sky gradient.
+    for y in 0..360 {
+        let k = y.to_f32() / 360.0
+        let col = rgb(
+            (96.0 + 74.0 * k).to_u32(),
+            (178.0 + 52.0 * k).to_u32(),
+            (235.0 - 15.0 * k).to_u32(),
+        )
+        fill_rect(p, 0, y.to_i64(), 640, y.to_i64() + 1, col)
+    }
+    // Distant hills (slow parallax) and clouds.
+    let hill = rgb(126, 199, 132)
+    let hillx = (s.camx * 0.4).to_i64()
+    for i in 0..8 {
+        let hx = i.to_i64() * 340 - (hillx % 340) - 60
+        fill_rect(p, hx, 268, hx + 190, 360, hill)
+    }
+    let cloud = rgb(244, 250, 255)
+    let clx = (s.camx * 0.6).to_i64()
+    for i in 0..7 {
+        let cx = i.to_i64() * 300 - (clx % 300) - 40
+        let cy = 34 + (i % 3).to_i64() * 26
+        fill_rect(p, cx, cy, cx + 74, cy + 16, cloud)
+        fill_rect(p, cx + 16, cy - 9, cx + 54, cy + 16, cloud)
+    }
+    // Platforms: bright top strip over a darker body.
+    for i in 0..s.plats.len() {
+        let pl = s.plats[i]
+        let bodyc = if pl.y >= GROUND_TOP { rgb(96, 66, 38) } else { pl.color }
+        wrect(p, s, pl.x, pl.y, pl.w, pl.h, bodyc)
+        wrect(p, s, pl.x, pl.y, pl.w, 5.0, pl.color)
+    }
+    // Finish flag: pole, waving flag, gold tip.
+    let wave = std.f32.sin(s.time_s * 5.0) * 2.0
+    wrect(p, s, FLAG_X, 208.0, 5.0, 112.0, rgb(210, 214, 224))
+    wrect(p, s, FLAG_X + 5.0, 210.0 + wave, 30.0, 19.0, rgb(232, 52, 60))
+    wrect(p, s, FLAG_X + 5.0, 216.0 + wave, 30.0, 3.0, rgb(255, 210, 80))
+    wrect(p, s, FLAG_X - 2.0, 202.0, 9.0, 7.0, rgb(250, 205, 55))
+    // Coins: gold square with a pulsing shine core.
+    for i in 0..s.coins.len() {
+        let c = s.coins[i]
+        if !c.taken {
+            let pulse = std.f32.sin(s.time_s * 4.0 + i.to_f32() * 1.1)
+            let r = 9.0 + pulse * 1.2
+            wrect(p, s, c.cx - r, c.cy - r, r * 2.0, r * 2.0, rgb(250, 205, 55))
+            wrect(p, s, c.cx - r + 3.0, c.cy - r + 3.0, r * 2.0 - 6.0, r * 2.0 - 6.0, rgb(255, 230, 120))
+        }
+    }
+    // Slimes: purple blobs with eyes, squash wobble.
+    for i in 0..s.slimes.len() {
+        let sl = s.slimes[i]
+        if sl.alive {
+            let sq = std.f32.sin(s.time_s * 7.0 + sl.x * 0.4) * 1.5
+            let top = sl.y + 2.0 - sq
+            wrect(p, s, sl.x, top, 30.0, sl.y + 18.0 - top, rgb(150, 74, 210))
+            wrect(p, s, sl.x + 3.0, top - 3.0, 24.0, 5.0, rgb(150, 74, 210))
+            wrect(p, s, sl.x + 6.0, top + 3.0, 5.0, 5.0, rgb(250, 250, 250))
+            wrect(p, s, sl.x + 19.0, top + 3.0, 5.0, 5.0, rgb(250, 250, 250))
+            wrect(p, s, sl.x + 8.0, top + 4.0, 2.0, 2.0, rgb(16, 16, 20))
+            wrect(p, s, sl.x + 21.0, top + 4.0, 2.0, 2.0, rgb(16, 16, 20))
+        }
+    }
+    // The frog.
+    draw_frog(p, s)
+    // Win banner strip (the host page shows the full message too).
+    if s.won {
+        fill_rect(p, 120, 130, 520, 210, rgb(20, 51, 26))
+        fill_rect(p, 126, 136, 514, 204, rgb(38, 92, 48))
+    }
+}
+
+// ---------- exports ----------
+
+@export("game_init")
+pub fn game_init(fb_ptr: u32) -> u64 {
+    let g = new_game(fb_ptr.to_u64())
+    match std.hot.try_box_new<Game>(move g) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("game_update")
+pub fn game_update(h: u64, dt_ms: u32, keys: u32) -> u32 {
+    let r = std.hot.try_with_box_mut<Game, u32>(h) { mut st =>
+        step_game(mut st, dt_ms, keys)
+        provide { std.Unsafe } { render(st) }
+        1
+    }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_fb_ptr")
+pub fn game_fb_ptr(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st => st.fb.to_u32() }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_width")
+pub fn game_width() -> u32 { 640 }
+
+@export("game_height")
+pub fn game_height() -> u32 { 360 }
+
+@export("game_score")
+pub fn game_score(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st => st.score }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_coins_total")
+pub fn game_coins_total(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st => st.total_coins }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_time_ms")
+pub fn game_time_ms(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st => if st.won { st.win_ms } else { st.time_ms } }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_state")
+pub fn game_state(h: u64) -> u32 {
+    let r = std.hot.try_with_box<Game, u32>(h) { st => if st.won { 1 } else { 0 } }
+    match r {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("game_drop")
+pub fn game_drop(h: u64) -> u32 {
+    if std.hot.try_box_drop<Game>(h) { 1 } else { 0 }
+}
+
+pub fn main() {
+}
+
+// ---------- tests ----------
+
+test "player falls and lands on the ground" {
+    let s = new_game(0)
+    s.px = 70.0
+    s.py = 120.0
+    for _ in 0..90 {
+        step_game(mut s, 16, 0)
+    }
+    assert s.on_ground
+    assert s.py == GROUND_TOP - FROG_H
+}
+
+test "jump arc rises then lands again" {
+    let s = new_game(0)
+    for _ in 0..30 {
+        step_game(mut s, 16, 0)
+    }
+    assert s.on_ground
+    let y0 = s.py
+    step_game(mut s, 16, 16)
+    let rose = false
+    for _ in 0..20 {
+        step_game(mut s, 16, 0)
+        if s.py < y0 - 40.0 { rose = true }
+    }
+    assert rose
+    for _ in 0..90 {
+        step_game(mut s, 16, 0)
+    }
+    assert s.on_ground
+    assert s.py == y0
+}
+
+test "coin pickup increments the score" {
+    let s = new_game(0)
+    // Coin 1 hovers at (225, 218); stand on platform 1 under it.
+    s.px = 210.0
+    s.py = 250.0 - FROG_H
+    step_game(mut s, 16, 0)
+    assert s.score >= 1
+}
+
+test "stomping a slime squishes it" {
+    let s = new_game(0)
+    // Drop the frog right on top of slime 1.
+    s.px = s.slimes[0].x
+    s.py = s.slimes[0].y - 60.0
+    let squished = false
+    for _ in 0..60 {
+        step_game(mut s, 16, 0)
+        if !s.slimes[0].alive { squished = true }
+    }
+    assert squished
+}
+
+test "touching a slime from the side respawns at the start" {
+    let s = new_game(0)
+    // Place the frog overlapping slime 1 at platform height (not falling).
+    s.px = s.slimes[0].x + 4.0
+    s.py = 250.0 - FROG_H
+    s.vy = 0.0
+    step_game(mut s, 16, 0)
+    assert s.px == START_X
+    assert s.slimes[0].alive
+}
+
+test "reaching the finish flag wins" {
+    let s = new_game(0)
+    s.px = FLAG_X - 10.0
+    s.py = GROUND_TOP - FROG_H
+    step_game(mut s, 16, 0)
+    assert s.won
+    assert s.win_ms == s.time_ms
+}
+
+test "camera follows the frog and clamps at the level end" {
+    let s = new_game(0)
+    s.px = 2000.0
+    s.py = GROUND_TOP - FROG_H
+    step_game(mut s, 16, 0)
+    assert s.camx > 1000.0
+    s.px = LEVEL_W - 60.0
+    step_game(mut s, 16, 0)
+    assert s.camx == LEVEL_W - 640.0
+}
+
+test "running right moves the frog" {
+    let s = new_game(0)
+    for _ in 0..30 {
+        step_game(mut s, 16, 0)
+    }
+    let x0 = s.px
+    for _ in 0..30 {
+        step_game(mut s, 16, 2)
+    }
+    assert s.px > x0 + 30.0
+}

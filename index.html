@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frog Jumper — Blood Edition (Experimental)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0e2417; color: #e4f5e9;
+    font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .wrap { max-width: 960px; margin: 24px auto; padding: 0 12px; text-align: center; }
+  h1 { font-size: 22px; margin: 0 0 4px; color: #7be495; letter-spacing: 1px; }
+  .sub { color: #9db8a6; font-size: 13px; margin-bottom: 14px; }
+  .sub a { color: #ffd94d; }
+  #hud { display: flex; justify-content: space-between; max-width: 960px;
+    margin: 0 auto 8px; font-size: 17px; }
+  #hud .coins { color: #ffd94d; }
+  canvas { width: 960px; max-width: 100%; aspect-ratio: 16 / 9; background: #000;
+    border: 3px solid #2e6b3e; border-radius: 6px; }
+  #win { display: none; margin: 14px auto 0; max-width: 640px; padding: 12px;
+    background: #14331a; border: 2px solid #3fae5a; border-radius: 8px;
+    color: #b8ffc9; font-size: 18px; }
+  .help { color: #9db8a6; font-size: 13px; margin-top: 12px; line-height: 1.5; }
+  b.key { color: #e4f5e9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🐸 FROG JUMPER — BLOOD EDITION</h1>
+  <div class="sub">An <b>experimental</b> 2D slice of Frog Jumper written entirely in the
+    <b>Blood</b> programming language, compiled to WebAssembly. A tech experiment — not the real game.
+    The real Frog Jumper lives <a href="https://coolboy354059.github.io/frog-jumper-2d/index-game.html">here</a>.</div>
+  <div id="hud">
+    <span class="coins">🪙 <span id="coins">0 / 8</span></span>
+    <span>⏱ <span id="time">0:00.0</span></span>
+    <span id="state">▶ playing</span>
+  </div>
+  <canvas id="screen" width="640" height="360"></canvas>
+  <div id="win"></div>
+  <div class="help">
+    <b class="key">A / D</b> or <b class="key">← →</b> move &nbsp;·&nbsp;
+    <b class="key">SPACE</b>, <b class="key">W</b> or <b class="key">↑</b> jump &nbsp;·&nbsp;
+    <b class="key">R</b> restart<br>
+    Hop the platforms, grab all 8 gold coins, stomp the purple slimes (don't touch their sides!),
+    and reach the red flag at the far right.
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
